@@ -1,0 +1,16 @@
+PopGun Space Arena Demo — Asset Credits
+=======================================
+
+3D Models (Ships & Space Arena Structures):
+- Kenney Space Kit (CC0 1.0 Public Domain) — https://kenney.nl/assets/space-kit
+- Viper Mk II / Crimson Raider / Cobalt Phantom (procedural/bundled demo models)
+
+Sound Effects & Engine Layers:
+- Kenney Sci-Fi Sounds (CC0 1.0 Public Domain) — https://kenney.nl/assets/sci-fi-sounds
+
+Music (Synthaurion — https://soundcloud.com/synthaurion | https://www.jamendo.com/artist/363117/synthaurion):
+- Menu: "In The Well Of Fate" (album: Distant Frontier, 2010) — CC BY-SA 3.0 (https://creativecommons.org/licenses/by-sa/3.0/ | https://www.jamendo.com/track/649992/in-the-well-of-fate)
+- Gameplay #1: "Rebelion" (album: Rebellion, 2013) — CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/ | https://www.jamendo.com/track/1087500/rebelion)
+- Gameplay #2: "The Rise Of The New Sun" (album: Distant Frontier, 2010) — CC BY-SA 3.0 (https://creativecommons.org/licenses/by-sa/3.0/ | https://www.jamendo.com/track/649982/the-rise-of-the-new-sun)
+- Gameplay #3: "New Life" (album: Distant Frontier, 2010) — CC BY-SA 3.0 (https://creativecommons.org/licenses/by-sa/3.0/ | https://www.jamendo.com/track/649989/new-life)
+- Gameplay #4: "Towards The Star Of Hope" (album: Distant Frontier, 2010) — CC BY-SA 3.0 (https://creativecommons.org/licenses/by-sa/3.0/ | https://www.jamendo.com/track/649987/towards-the-star-of-hope)
