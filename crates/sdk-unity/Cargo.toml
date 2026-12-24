@@ -13,19 +13,12 @@ crate-type = ["cdylib", "rlib"]
 workspace = true
 
 [dependencies]
-net = { path = "../net" }
-protocol = { path = "../protocol" }
-sim = { path = "../sim" }
-rules-fps = { path = "../rules-fps", optional = true }
-rules-moba = { path = "../rules-moba", optional = true }
-rules-space = { path = "../rules-space", optional = true }
-rules-survival = { path = "../rules-survival", optional = true }
-rules-test = { path = "../rules-test", optional = true }
+sdk-ffi = { path = "../sdk-ffi", default-features = false }
 
 [features]
 default = ["genre-space", "genre-fps", "genre-moba", "genre-survival", "genre-test"]
-genre-space = ["dep:rules-space"]
-genre-fps = ["dep:rules-fps"]
-genre-moba = ["dep:rules-moba"]
-genre-survival = ["dep:rules-survival"]
-genre-test = ["dep:rules-test"]
+genre-space = ["sdk-ffi/genre-space"]
+genre-fps = ["sdk-ffi/genre-fps"]
+genre-moba = ["sdk-ffi/genre-moba"]
+genre-survival = ["sdk-ffi/genre-survival"]
+genre-test = ["sdk-ffi/genre-test"]

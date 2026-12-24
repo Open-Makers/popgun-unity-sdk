@@ -484,7 +484,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "sdk-unity"
+name = "sdk-ffi"
 version = "0.1.0"
 dependencies = [
  "net",
@@ -495,6 +495,13 @@ dependencies = [
  "rules-survival",
  "rules-test",
  "sim",
+]
+
+[[package]]
+name = "sdk-unity"
+version = "0.1.0"
+dependencies = [
+ "sdk-ffi",
 ]
 
 [[package]]

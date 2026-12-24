@@ -1,13 +1,3 @@
-//! Genre-blind codec registry for `sdk-unity`.
-//!
-//! Core `sdk-unity` (`--no-default-features`) depends on zero `rules-*` crates.
-//! Each genre registers its codec only when its `genre-*` Cargo feature is enabled,
-//! delegating entity decoding to the authoritative `rules_*::read_entity(&mut sim::FieldReader)`.
-//!
-//! All coordinates and angles emitted here are in raw server space (right-handed Y-up:
-//! `+X` right, `+Y` up, `-Z` forward). Unity's `PopgunCoords` performs the single
-//! right-handed <-> left-handed conversion on the C# side.
-
 #[cfg(any(
     feature = "genre-space",
     feature = "genre-fps",
@@ -35,7 +25,6 @@ pub const FPS_FLAG_FIRE: u8 = 1 << 0;
 pub const FPS_FLAG_JUMP: u8 = 1 << 1;
 pub const FPS_FLAG_SPRINT: u8 = 1 << 2;
 
-/// Genre-agnostic 2D/3D movement + button frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BasicInput {
     pub move_x: i8,
@@ -45,7 +34,6 @@ pub struct BasicInput {
     pub buttons: u8,
 }
 
-/// Genre-agnostic FPS input frame (yaw/pitch in milliradians, button bitmask).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FpsControlInput {
     pub move_forward: i8,
@@ -54,13 +42,10 @@ pub struct FpsControlInput {
     pub pitch_mrad: i16,
     pub buttons: u8,
     pub client_tick: Option<u32>,
-    /// `0` = keep current, `1..=3` = `WeaponKind + 1`.
     pub weapon: u8,
-    /// `0` = keep current, `1..=6` = `character + 1`.
     pub character: u8,
 }
 
-/// Unified entity view in raw server coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DecodedEntity {
     pub id: u64,
@@ -79,7 +64,6 @@ pub struct DecodedEntity {
     pub character: u8,
 }
 
-/// Stateful per-session input ring buffer that encodes redundant `protocol::Input<T>` frames.
 pub trait InputBuffer: Send {
     fn push_basic(&mut self, tick: Tick, ack: Tick, input: BasicInput, vertical: i8) -> Vec<u8>;
 
@@ -88,7 +72,6 @@ pub trait InputBuffer: Send {
     }
 }
 
-/// Per-genre wire codec compiled behind a `genre-*` Cargo feature.
 pub trait GenreCodec: Send + Sync {
     fn name(&self) -> &'static str;
     fn rules_version(&self) -> u16;
@@ -318,7 +301,6 @@ mod fps {
                 x: f.x,
                 y: f.y,
                 z: f.z,
-                // Raw server yaw/pitch; Unity's PopgunCoords handles coordinate conversion.
                 yaw: f.yaw,
                 pitch: f.pitch,
                 owner: f.player_id,
@@ -552,7 +534,6 @@ mod test_genre {
     }
 }
 
-/// All genre codecs compiled into this `sdk-unity` binary.
 pub fn compiled_genres() -> &'static [&'static dyn GenreCodec] {
     &[
         #[cfg(feature = "genre-space")]
@@ -568,7 +549,6 @@ pub fn compiled_genres() -> &'static [&'static dyn GenreCodec] {
     ]
 }
 
-/// Looks up a compiled genre codec by ruleset name.
 pub fn lookup_genre(name: &str) -> Result<&'static dyn GenreCodec, String> {
     let trimmed = name.trim();
     for codec in compiled_genres() {
@@ -578,7 +558,7 @@ pub fn lookup_genre(name: &str) -> Result<&'static dyn GenreCodec, String> {
     }
     let available: Vec<&str> = compiled_genres().iter().map(|c| c.name()).collect();
     Err(format!(
-        "rules '{trimmed}' is not compiled into this sdk-unity build (compiled genres: [{}])",
+        "rules '{trimmed}' is not compiled into this sdk-ffi build (compiled genres: [{}])",
         available.join(", ")
     ))
 }
