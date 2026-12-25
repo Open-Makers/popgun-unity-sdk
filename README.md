@@ -13,7 +13,7 @@ Official **Unity 6000.3 LTS+** UPM package (`com.popgun.sdk`), client-side Rust 
 ## Prebuilt SDK Installation
 
 ### Unity Package (UPM)
-Download `popgun-unity-sdk-v*.zip` from the [latest release](https://github.com/Open-Makers/popgun-unity-sdk/releases/latest) (`v0.22.0`), extract `com.popgun.sdk` into `Packages/`, and add `"com.popgun.sdk": "file:com.popgun.sdk"` to `Packages/manifest.json`.
+Download `popgun-unity-sdk-v*.zip` from the [latest release](https://github.com/Open-Makers/popgun-unity-sdk/releases/latest) (`v0.23.0`), extract `com.popgun.sdk` into `Packages/`, and add `"com.popgun.sdk": "file:com.popgun.sdk"` to `Packages/manifest.json`.
 
 ### Homebrew Tap (Standalone Space Arena on macOS)
 ```bash

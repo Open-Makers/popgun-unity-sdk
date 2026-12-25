@@ -67,10 +67,41 @@ namespace Popgun.SpaceArena.Editor
         [MenuItem("PopGun/Build macOS Standalone")]
         public static void BuildMacOS()
         {
+            BuildStandalone(
+                BuildTarget.StandaloneOSX,
+                "macOS Universal",
+                "Builds/macOS/PopGun Arena Unity.app",
+                () => EditorUserBuildSettings.SetPlatformSettings("Standalone", "OSXUniversal", "Architecture", "x64ARM64"));
+        }
+
+        [MenuItem("PopGun/Build Windows x64 Standalone")]
+        public static void BuildWindows64()
+        {
+            BuildStandalone(
+                BuildTarget.StandaloneWindows64,
+                "Windows x64",
+                "Builds/Windows/PopGunArenaUnity.exe",
+                () => PlayerSettings.SetScriptingBackend(NamedBuildTarget.Standalone, ScriptingImplementation.Mono2x));
+        }
+
+        [MenuItem("PopGun/Build Linux x64 Standalone")]
+        public static void BuildLinux64()
+        {
+            BuildStandalone(
+                BuildTarget.StandaloneLinux64,
+                "Linux x64",
+                "Builds/Linux/popgun-arena-unity",
+                () => PlayerSettings.SetScriptingBackend(NamedBuildTarget.Standalone, ScriptingImplementation.Mono2x));
+        }
+
+        private static void BuildStandalone(BuildTarget target, string label, string defaultRelativeOutput, Action configureTarget)
+        {
+            ConfigureProjectSettings();
+
             string outputPath = GetCliArg("-buildOutput");
             if (string.IsNullOrWhiteSpace(outputPath))
             {
-                outputPath = Path.GetFullPath("Builds/macOS/PopGun Arena Unity.app");
+                outputPath = Path.GetFullPath(defaultRelativeOutput);
             }
 
             string parentDir = Path.GetDirectoryName(outputPath);
@@ -79,17 +110,17 @@ namespace Popgun.SpaceArena.Editor
                 Directory.CreateDirectory(parentDir);
             }
 
-            EditorUserBuildSettings.SetPlatformSettings("Standalone", "OSXUniversal", "Architecture", "x64ARM64");
+            configureTarget?.Invoke();
 
             BuildPlayerOptions opts = new BuildPlayerOptions
             {
                 scenes = new[] { MainScenePath },
                 locationPathName = outputPath,
-                target = BuildTarget.StandaloneOSX,
+                target = target,
                 options = BuildOptions.None,
             };
 
-            Debug.Log($"[PopGun] Building macOS Universal player -> {outputPath}");
+            Debug.Log($"[PopGun] Building {label} player -> {outputPath}");
             BuildReport report = BuildPipeline.BuildPlayer(opts);
             BuildSummary summary = report.summary;
             Debug.Log($"[PopGun] Build result: {summary.result}, size={summary.totalSize} bytes, errors={summary.totalErrors}");
@@ -100,7 +131,7 @@ namespace Popgun.SpaceArena.Editor
                 {
                     EditorApplication.Exit(1);
                 }
-                throw new InvalidOperationException($"macOS standalone build failed: {summary.result}");
+                throw new InvalidOperationException($"{label} standalone build failed: {summary.result}");
             }
         }
 
