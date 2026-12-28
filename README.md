@@ -2,6 +2,12 @@
 
 Official **Unity 6000.3 LTS+** UPM package (`com.popgun.sdk`), client-side Rust FFI crates, and standalone Space Arena Unity project for the **PopGun Multiplayer Engine** (protocol core `v2`, UDP default port `7777`).
 
+## Start Here: Build Your First Multiplayer Game in 10 Minutes
+
+Follow the illustrated tutorial: [`unity/Packages/com.popgun.sdk/Documentation~/getting-started.md`](unity/Packages/com.popgun.sdk/Documentation~/getting-started.md).
+
+Connect to the hosted server shown in your PopGun Server Panel (`<YOUR_SERVER_HOST>:<PORT>`). The SDK does not run or bundle a game server.
+
 ## What Is in This Repository
 
 - `crates/sdk-ffi/`, `crates/sdk-unity/` — Rust C ABI (`popgun_unity`) native plugin bindings.
@@ -13,7 +19,7 @@ Official **Unity 6000.3 LTS+** UPM package (`com.popgun.sdk`), client-side Rust 
 ## Prebuilt SDK Installation
 
 ### Unity Package (UPM)
-Download `popgun-unity-sdk-v*.zip` from the [latest release](https://github.com/Open-Makers/popgun-unity-sdk/releases/latest) (`v0.24.1`), extract `com.popgun.sdk` into `Packages/`, and add `"com.popgun.sdk": "file:com.popgun.sdk"` to `Packages/manifest.json`.
+Download `popgun-unity-sdk-v*.zip` from the [latest release](https://github.com/Open-Makers/popgun-unity-sdk/releases/latest) (`v0.24.3`), extract `com.popgun.sdk` into `Packages/`, and add `"com.popgun.sdk": "file:com.popgun.sdk"` to `Packages/manifest.json`.
 
 ### Homebrew Tap (Standalone Space Arena on macOS)
 ```bash
