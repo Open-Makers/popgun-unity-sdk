@@ -1,6 +1,6 @@
 cask "popgun-arena-unity" do
-  version "0.24.0"
-  sha256 "1c1ff54056888ec15c85f269305e1e25c10802df41a58fa441b2661c290095ef"
+  version "0.24.1"
+  sha256 "349bcf77d41865e17c04a4c1c70355de762c2c6a19bdd1b0578924dbaa23f893"
 
   url "https://github.com/Open-Makers/popgun-unity-sdk/releases/download/v#{version}/popgun-arena-unity-v#{version}-macos.zip"
   name "PopGun Arena Unity"
