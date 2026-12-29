@@ -5,6 +5,8 @@ pub mod abi;
 mod bot_ai;
 #[cfg(all(test, feature = "genre-space", not(target_arch = "wasm32")))]
 mod bot_ai_tests;
+#[cfg(all(feature = "genre-moba", not(target_arch = "wasm32")))]
+mod bot_moba;
 #[cfg(all(feature = "genre-space", not(target_arch = "wasm32")))]
 mod bot_steering;
 mod client;
@@ -462,6 +464,44 @@ pub unsafe extern "C" fn popgun_client_get_net_stats(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn popgun_client_send_moba_command(
+    client: *mut PopgunClient,
+    cmd_kind: u8,
+    arg0: i32,
+    arg1: i32,
+    arg2: i32,
+) -> u8 {
+    if client.is_null() {
+        return 0;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        u8::from(unsafe { &mut *client }.send_moba_command(cmd_kind, arg0, arg1, arg2))
+    }))
+    .unwrap_or(0)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn popgun_client_get_moba_hud(
+    client: *const PopgunClient,
+    out_hud: *mut PopgunMobaHud,
+    out_size: u32,
+) -> u8 {
+    if client.is_null() || out_hud.is_null() || out_size as usize != size_of::<PopgunMobaHud>() {
+        return 0;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(hud) = unsafe { &*client }.moba_hud() else {
+            return 0;
+        };
+        unsafe {
+            out_hud.write(*hud);
+        }
+        1
+    }))
+    .unwrap_or(0)
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn popgun_space_obstacles(
     out_buf: *mut PopgunObstacle,
     max_count: u32,
@@ -493,6 +533,73 @@ pub unsafe extern "C" fn popgun_space_obstacles(
     #[cfg(not(feature = "genre-space"))]
     {
         let _ = (out_buf, max_count);
+        0
+    }
+}
+
+/// Resolves one ship step `from -> to` (server metres) against the carrier hulls with the same
+/// routine as the authoritative server step. Stateless: touches no client or world state.
+///
+/// Returns 1 on contact and writes the pushed-out position and the unit hull normal (server
+/// axes); returns 0 on a free step, null/non-finite input, panic, or without `genre-space`.
+///
+/// # Safety
+/// `out_pos_xyz` and `out_normal_xyz` must each be null or valid for writing 3 `f32`.
+#[cfg(not(target_arch = "wasm32"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn popgun_space_carrier_contact(
+    from_x: f32,
+    from_y: f32,
+    from_z: f32,
+    to_x: f32,
+    to_y: f32,
+    to_z: f32,
+    out_pos_xyz: *mut f32,
+    out_normal_xyz: *mut f32,
+) -> u8 {
+    #[cfg(feature = "genre-space")]
+    {
+        let coords = [from_x, from_y, from_z, to_x, to_y, to_z];
+        if out_pos_xyz.is_null()
+            || out_normal_xyz.is_null()
+            || !coords.iter().all(|c| c.is_finite())
+        {
+            return 0;
+        }
+        catch_unwind(AssertUnwindSafe(|| {
+            let from: [f32; 3] = [from_x, from_y, from_z];
+            let to: [f32; 3] = [to_x, to_y, to_z];
+            let Some(hit) = rules_space::resolve_carrier_contact(
+                from.into(),
+                to.into(),
+                rules_space::DEFAULT_SHIP_RADIUS,
+            ) else {
+                return 0;
+            };
+            unsafe {
+                out_pos_xyz
+                    .cast::<[f32; 3]>()
+                    .write_unaligned(hit.position.into());
+                out_normal_xyz
+                    .cast::<[f32; 3]>()
+                    .write_unaligned(hit.normal.into());
+            }
+            1
+        }))
+        .unwrap_or(0)
+    }
+    #[cfg(not(feature = "genre-space"))]
+    {
+        let _ = (
+            from_x,
+            from_y,
+            from_z,
+            to_x,
+            to_y,
+            to_z,
+            out_pos_xyz,
+            out_normal_xyz,
+        );
         0
     }
 }
