@@ -22,6 +22,7 @@ fn mk_ship(owner: u32, pos: [f32; 3], hp: f32, shield: f32) -> DecodedEntity {
         shot_seq: 0,
         weapon: 0,
         character: 0,
+        aux: 0,
     }
 }
 
@@ -1810,8 +1811,12 @@ fn carriers_aurora_bots_launch_out_of_the_hangar_unharmed() {
     use std::collections::BTreeMap;
 
     let mut sim = Sim::<SpaceRules>::new(&MapData::default(), SpaceConfig::carriers(), 3, 30);
-    // Team balancing alternates Aurora/Bastion, so even ids land in the Aurora hangar.
-    let ids: Vec<PlayerId> = (0..8).map(PlayerId).collect();
+    // Team balancing alternates Aurora/Bastion; interleave ids so Aurora gets both even (bay 0)
+    // and odd (bay 1) slots.
+    let ids: Vec<PlayerId> = [0, 10, 1, 11, 2, 12, 3, 13]
+        .into_iter()
+        .map(PlayerId)
+        .collect();
     for id in &ids {
         sim.join(
             *id,
@@ -1826,6 +1831,14 @@ fn carriers_aurora_bots_launch_out_of_the_hangar_unharmed() {
         .filter(|id| sim.state.ship_of(*id).expect("ship").team == TEAM_AURORA)
         .collect();
     assert_eq!(aurora.len(), 4);
+    assert!(
+        aurora.iter().any(|id| id.0 % 2 == 0),
+        "expected even bay slot"
+    );
+    assert!(
+        aurora.iter().any(|id| id.0 % 2 == 1),
+        "expected odd bay slot"
+    );
     let mut bots: Vec<SpaceBotAi> = aurora
         .iter()
         .map(|id| {
@@ -1874,19 +1887,143 @@ fn carriers_aurora_bots_launch_out_of_the_hangar_unharmed() {
             "hull collision during launch at tick {tick}"
         );
     }
-    let spawn_z = carrier_spawn(TEAM_AURORA, 0)[2];
+    let clear_x = rules_space::carriers::aurora_hangar_clear_x();
     for (id, e) in aurora
         .iter()
         .map(|id| (id, snapshot(&sim).into_iter().find(|e| e.owner == id.0)))
     {
         let e = e.expect("entity");
+        let spawn_x = carrier_spawn(TEAM_AURORA, id.0 as usize)[0];
         assert!(
-            e.z < rules_space::carriers::aurora_hangar_clear_z(),
-            "bot {} stuck in hangar at z={} (spawn z={spawn_z})",
+            e.x <= clear_x,
+            "bot {} stuck in hangar at x={} (spawn x={spawn_x}, clear x={clear_x})",
             id.0,
-            e.z
+            e.x
         );
         assert_eq!(e.hp, 100.0);
+    }
+}
+
+#[test]
+fn carriers_aurora_bots_relaunch_after_alive_respawn_teleport() {
+    use rules_space::carriers::{CARRIERS_MAP, CARRIERS_MAP_HASH, carrier_spawn};
+    use rules_space::{SpaceConfig, SpaceEvent, SpaceInput, SpaceRules, TEAM_AURORA};
+    use sim::{JoinData, MapData, PlayerId, Sim};
+    use std::collections::BTreeMap;
+
+    let mut sim = Sim::<SpaceRules>::new(&MapData::default(), SpaceConfig::carriers(), 3, 30);
+    let ids: Vec<PlayerId> = [0, 10, 1, 11, 2, 12, 3, 13]
+        .into_iter()
+        .map(PlayerId)
+        .collect();
+    for id in &ids {
+        sim.join(
+            *id,
+            &JoinData {
+                name: format!("BOT-{:02}-{}", id.0 + 1, id.0 + 1),
+            },
+        );
+    }
+    let aurora: Vec<PlayerId> = ids
+        .iter()
+        .copied()
+        .filter(|id| sim.state.ship_of(*id).expect("ship").team == TEAM_AURORA)
+        .collect();
+    let mut bots: Vec<SpaceBotAi> = aurora
+        .iter()
+        .map(|id| {
+            let mut ai = SpaceBotAi::new(id.0 + 1);
+            ai.sync_map(CARRIERS_MAP, CARRIERS_MAP_HASH);
+            ai
+        })
+        .collect();
+
+    let snapshot = |sim: &Sim<SpaceRules>| -> Vec<DecodedEntity> {
+        ids.iter()
+            .map(|id| {
+                let ship = sim.state.ship_of(*id).expect("ship");
+                let p = sim.world.get(ship.entity).expect("entity").position;
+                DecodedEntity {
+                    team: ship.team,
+                    character: ship.kind,
+                    ..mk_ship(id.0, p.to_array(), ship.hull, ship.shield)
+                }
+            })
+            .collect()
+    };
+    let dt = 1.0 / 30.0;
+
+    // First launch out of the hangar so every bot finishes launch_phase and enters open space.
+    for tick in 1..=240u32 {
+        let snap = snapshot(&sim);
+        let mut inputs = BTreeMap::new();
+        for (id, ai) in aurora.iter().zip(&mut bots) {
+            let (inp, vert) = ai.step(dt, id.0, None, BotDifficulty::Normal, tick, 30, tick, &snap);
+            inputs.insert(
+                *id,
+                SpaceInput {
+                    thrust_x: inp.move_x,
+                    thrust_y: vert,
+                    thrust_z: inp.move_y,
+                    aim_oct_x: inp.aim_oct_x,
+                    aim_oct_y: inp.aim_oct_y,
+                    ..SpaceInput::default()
+                },
+            );
+        }
+        sim.tick(inputs);
+    }
+
+    // Mirror assault::reset_round: teleport alive bots straight back to their Aurora hangar
+    // spawn with zero velocity and no dead frame.
+    for &id in &aurora {
+        let entity = sim.state.ship_of(id).expect("ship").entity;
+        let e = sim.world.get_mut(entity).expect("entity");
+        e.position = carrier_spawn(TEAM_AURORA, id.0 as usize).into();
+        e.velocity = Default::default();
+    }
+
+    let mut collisions = 0usize;
+    for tick in 241..=480u32 {
+        let snap = snapshot(&sim);
+        let mut inputs = BTreeMap::new();
+        for (id, ai) in aurora.iter().zip(&mut bots) {
+            let (inp, vert) = ai.step(dt, id.0, None, BotDifficulty::Normal, tick, 30, tick, &snap);
+            inputs.insert(
+                *id,
+                SpaceInput {
+                    thrust_x: inp.move_x,
+                    thrust_y: vert,
+                    thrust_z: inp.move_y,
+                    aim_oct_x: inp.aim_oct_x,
+                    aim_oct_y: inp.aim_oct_y,
+                    ..SpaceInput::default()
+                },
+            );
+        }
+        let events = sim.tick(inputs);
+        collisions += events
+            .iter()
+            .filter(|e| matches!(e, SpaceEvent::Collision { .. }))
+            .count();
+    }
+
+    assert_eq!(
+        collisions, 0,
+        "bots should re-enter hangar launch cleanly after an alive round-reset respawn"
+    );
+    let clear_x = rules_space::carriers::aurora_hangar_clear_x();
+    for id in &aurora {
+        let e = snapshot(&sim)
+            .into_iter()
+            .find(|e| e.owner == id.0)
+            .expect("entity");
+        assert!(
+            e.x <= clear_x,
+            "bot {} stuck in Aurora hangar after round-reset respawn at x={} (clear_x={clear_x})",
+            id.0,
+            e.x
+        );
     }
 }
 
@@ -1898,6 +2035,7 @@ fn carriers_bomber_prefers_subsystems_then_core_and_fires_torpedo_in_window() {
     let core = mk_unit(4, [0.0, 0.0, -450.0], 2, 4);
 
     let mut ai = carriers_bot(1);
+    ai.set_heading([0.0, 0.0, -1.0]);
     let inp = step_carriers_bot(&mut ai, 1, &[bomber, fighter, shield_gen, core]);
     assert_eq!(
         ai.tracked_target(),
@@ -1930,6 +2068,283 @@ fn carriers_bomber_prefers_subsystems_then_core_and_fires_torpedo_in_window() {
 }
 
 #[test]
+fn carriers_locked_core_is_never_targeted_or_shot_while_any_stage1_lives() {
+    use rules_space::{
+        KIND_BOMBER, KIND_CARRIER_CORE, KIND_CARRIER_ENGINE, KIND_CARRIER_TURRET, KIND_FIGHTER,
+        KIND_SHIELD_GEN, TEAM_AURORA, TEAM_BASTION,
+    };
+
+    let core_pos = rules_space::carriers::bastion_to_server([0.0, 0.0, 0.0]).to_array();
+    let far_bow = rules_space::carriers::bastion_to_server([3000.0, 0.0, 0.0]).to_array();
+    let bow_hit = rules_space::carriers::sweep_hull(
+        rules_space::carriers::Hull::Bastion,
+        far_bow.into(),
+        core_pos.into(),
+        0.0,
+    )
+    .expect("ray from bow hits Bastion hull");
+    let surface_pt = v_lerp(far_bow, core_pos, bow_hit.t);
+    let bow_dir = v_norm(v_sub(far_bow, core_pos));
+    // 520 m from Bastion's bow surface: inside torpedo window if unlocked, but locked here.
+    let bot_pos = v_add(surface_pt, v_scale(bow_dir, 520.0));
+
+    let bomber = mk_unit(1, bot_pos, TEAM_AURORA, KIND_BOMBER);
+    let fighter = mk_unit(1, bot_pos, TEAM_AURORA, KIND_FIGHTER);
+    let core = mk_unit(10, core_pos, TEAM_BASTION, KIND_CARRIER_CORE);
+
+    // Build all 8 stage-1 subsystems (2 shield gens, 2 turrets, 4 stern engines).
+    let mut stage1 = vec![
+        mk_unit(
+            2,
+            [core_pos[0], core_pos[1] + 200.0, core_pos[2]],
+            TEAM_BASTION,
+            KIND_SHIELD_GEN,
+        ),
+        mk_unit(
+            3,
+            [core_pos[0], core_pos[1] + 220.0, core_pos[2]],
+            TEAM_BASTION,
+            KIND_SHIELD_GEN,
+        ),
+        mk_unit(
+            4,
+            [core_pos[0], core_pos[1] + 240.0, core_pos[2]],
+            TEAM_BASTION,
+            KIND_CARRIER_TURRET,
+        ),
+        mk_unit(
+            5,
+            [core_pos[0], core_pos[1] + 260.0, core_pos[2]],
+            TEAM_BASTION,
+            KIND_CARRIER_TURRET,
+        ),
+        mk_unit(
+            6,
+            [core_pos[0] + 1500.0, core_pos[1], core_pos[2]],
+            TEAM_BASTION,
+            KIND_CARRIER_ENGINE,
+        ),
+        mk_unit(
+            7,
+            [core_pos[0] + 1520.0, core_pos[1], core_pos[2]],
+            TEAM_BASTION,
+            KIND_CARRIER_ENGINE,
+        ),
+        mk_unit(
+            8,
+            [core_pos[0] + 1540.0, core_pos[1], core_pos[2]],
+            TEAM_BASTION,
+            KIND_CARRIER_ENGINE,
+        ),
+        mk_unit(
+            9,
+            [core_pos[0] + 1560.0, core_pos[1], core_pos[2]],
+            TEAM_BASTION,
+            KIND_CARRIER_ENGINE,
+        ),
+    ];
+
+    // Kill the first 7 subsystems, leaving only a single stern engine alive (farther than core).
+    for sub in stage1.iter_mut().take(7) {
+        sub.alive = false;
+    }
+
+    let mut snap = vec![bomber, core];
+    snap.extend_from_slice(&stage1);
+    let aim_core = v_norm(v_sub(core_pos, bot_pos));
+    let mut ai = carriers_bot(1);
+    ai.clear_launch_phase();
+    for tick in 1..=3u32 {
+        ai.set_heading(aim_core);
+        let inp = step_carriers_bot(&mut ai, tick, &snap);
+        assert_eq!(
+            ai.tracked_target(),
+            Some(9),
+            "bomber must target remaining stern engine before locked core"
+        );
+        assert_eq!(
+            inp.buttons & (BTN_FIRE | BTN_FIRE_MISSILE),
+            0,
+            "bomber must not shoot while core is locked and stern engine is out of LOS/range"
+        );
+    }
+
+    // Fighter with no ships/turrets alive must also pick the remaining stern engine, never locked core.
+    let mut fighter_snap = vec![fighter, core];
+    fighter_snap.extend_from_slice(&stage1);
+    let mut f_ai = carriers_bot(2);
+    f_ai.clear_launch_phase();
+    for tick in 1..=3u32 {
+        f_ai.set_heading(aim_core);
+        let f_inp = step_carriers_bot(&mut f_ai, tick, &fighter_snap);
+        assert_eq!(
+            f_ai.tracked_target(),
+            Some(9),
+            "fighter must target remaining stern engine, never locked core"
+        );
+        assert_eq!(f_inp.buttons & (BTN_FIRE | BTN_FIRE_MISSILE), 0);
+    }
+
+    // Once all 8 stage-1 subsystems are destroyed, both bomber and fighter target the unlocked core.
+    stage1[7].alive = false;
+    let mut unlocked_snap = vec![bomber, core];
+    unlocked_snap.extend_from_slice(&stage1);
+    let mut ai = carriers_bot(1);
+    ai.clear_launch_phase();
+    step_carriers_bot(&mut ai, 1, &unlocked_snap);
+    assert_eq!(ai.tracked_target(), Some(10));
+
+    let mut unlocked_fighter_snap = vec![fighter, core];
+    unlocked_fighter_snap.extend_from_slice(&stage1);
+    let mut f_ai = carriers_bot(2);
+    f_ai.clear_launch_phase();
+    step_carriers_bot(&mut f_ai, 1, &unlocked_fighter_snap);
+    assert_eq!(f_ai.tracked_target(), Some(10));
+}
+
+#[test]
+fn carriers_unlocked_core_uses_hull_surface_range_and_los() {
+    use rules_space::carriers::{Hull, bastion_to_server, sweep_hull};
+    use rules_space::{KIND_BOMBER, KIND_CARRIER_CORE, KIND_FIGHTER, TEAM_AURORA, TEAM_BASTION};
+
+    let core_pos = bastion_to_server([0.0, 0.0, 0.0]).to_array();
+    let far_bow = bastion_to_server([3000.0, 0.0, 0.0]).to_array();
+    let bow_hit = sweep_hull(Hull::Bastion, far_bow.into(), core_pos.into(), 0.0)
+        .expect("ray from bow hits Bastion hull");
+    let surface_pt = v_lerp(far_bow, core_pos, bow_hit.t);
+    let bow_dir = v_norm(v_sub(far_bow, core_pos));
+    let core = mk_unit(10, core_pos, TEAM_BASTION, KIND_CARRIER_CORE);
+
+    // Bomber at 520 m from Bastion's bow surface (center distance > 1500 m, outside TORPEDO_WINDOW).
+    let torpedo_pos = v_add(surface_pt, v_scale(bow_dir, 520.0));
+    assert!(
+        v_len(v_sub(core_pos, torpedo_pos)) > 1000.0,
+        "center distance must exceed TORPEDO_WINDOW to prove surface range is used"
+    );
+    let bomber = mk_unit(1, torpedo_pos, TEAM_AURORA, KIND_BOMBER);
+    let mut ai = carriers_bot(1);
+    ai.clear_launch_phase();
+    assert!(ai.has_subsystem_los(torpedo_pos, core));
+    let aim_torpedo = v_norm(v_sub(core_pos, torpedo_pos));
+    let mut fired_torpedo = false;
+    for tick in 1..=3u32 {
+        ai.set_heading(aim_torpedo);
+        let inp = step_carriers_bot(&mut ai, tick, &[bomber, core]);
+        assert_eq!(ai.tracked_target(), Some(10));
+        if inp.buttons & BTN_FIRE_MISSILE != 0 {
+            fired_torpedo = true;
+            break;
+        }
+    }
+    assert!(
+        fired_torpedo,
+        "bomber should fire torpedo at unlocked hull using surface distance"
+    );
+
+    // Fighter at 300 m from Bastion's bow surface (center distance > 1300 m, outside 420 m laser range).
+    let laser_pos = v_add(surface_pt, v_scale(bow_dir, 300.0));
+    let fighter = mk_unit(1, laser_pos, TEAM_AURORA, KIND_FIGHTER);
+    let mut f_ai = carriers_bot(1);
+    f_ai.clear_launch_phase();
+    f_ai.set_heading(v_norm(v_sub(core_pos, laser_pos)));
+    let mut fired_laser = false;
+    for tick in 1..=10u32 {
+        f_ai.set_heading(v_norm(v_sub(core_pos, laser_pos)));
+        let f_inp = step_carriers_bot(&mut f_ai, tick, &[fighter, core]);
+        if f_inp.buttons & BTN_FIRE != 0 {
+            fired_laser = true;
+            break;
+        }
+    }
+    assert!(
+        fired_laser,
+        "fighter should fire laser at unlocked hull using surface distance"
+    );
+
+    // Other carrier hull (Aurora) between shooter and Bastion's hull blocks surface LOS.
+    let aurora_pos = rules_space::carriers::aurora_to_server([0.0, 0.0, 0.0]).to_array();
+    let behind_aurora = v_add(
+        aurora_pos,
+        v_scale(v_norm(v_sub(aurora_pos, core_pos)), 1800.0),
+    );
+    assert!(
+        !ai.has_subsystem_los(behind_aurora, core),
+        "other carrier hull must block LOS to unlocked core surface"
+    );
+}
+
+#[test]
+fn carriers_stern_engine_los_and_accessible_approach_run() {
+    use rules_space::carriers::{
+        CARRIERS_MAP, CARRIERS_MAP_HASH, bastion_to_server, hull_penetration,
+    };
+    use rules_space::{KIND_BOMBER, KIND_CARRIER_ENGINE, TEAM_AURORA, TEAM_BASTION};
+
+    let engine_pos = bastion_to_server([-1460.0, 70.0, 62.0]).to_array();
+    let aft_ref = bastion_to_server([-1461.0, 70.0, 62.0]).to_array();
+    let outward = v_norm(v_sub(aft_ref, engine_pos));
+    let engine_yaw = outward[2].atan2(outward[0]);
+    let engine = DecodedEntity {
+        yaw: engine_yaw,
+        hp: 500.0,
+        shield: 0.0,
+        ..mk_unit(2, engine_pos, TEAM_BASTION, KIND_CARRIER_ENGINE)
+    };
+
+    let mut ai = SpaceBotAi::new(3);
+    ai.sync_map(CARRIERS_MAP, CARRIERS_MAP_HASH);
+    ai.clear_launch_phase();
+
+    // Clear LOS from behind the stern along outward [cos(yaw), 0, sin(yaw)].
+    let aft_pos = v_add(engine_pos, v_scale(outward, 500.0));
+    assert!(
+        ai.has_subsystem_los(aft_pos, engine),
+        "stern engine should have clear LOS from aft along outward yaw"
+    );
+
+    // Occluded from Bastion's forward starboard flank through the hull.
+    let mut bot_pos = bastion_to_server([-600.0, 420.0, 62.0]).to_array();
+    assert_eq!(hull_penetration(bot_pos, 4.0), 0.0);
+    assert!(
+        !ai.has_subsystem_los(bot_pos, engine),
+        "stern engine LOS should be blocked from forward flank"
+    );
+
+    let mut bot_vel = v_scale(outward, 80.0);
+    ai.set_heading(v_norm(bot_vel));
+    let dt = 1.0 / 30.0;
+    let mut max_overlap = 0.0_f32;
+    let mut fired_torpedo = false;
+    for tick in 1..=780u32 {
+        let me = mk_unit(1, bot_pos, TEAM_AURORA, KIND_BOMBER);
+        let (inp, vert) = ai.step(
+            dt,
+            1,
+            None,
+            BotDifficulty::Normal,
+            tick,
+            30,
+            tick,
+            &[me, engine],
+        );
+        if inp.buttons & BTN_FIRE_MISSILE != 0 {
+            fired_torpedo = true;
+            break;
+        }
+        step_bot_kinematics(&mut bot_pos, &mut bot_vel, inp, vert, dt);
+        max_overlap = max_overlap.max(hull_penetration(bot_pos, 4.0));
+    }
+    assert!(
+        fired_torpedo,
+        "bomber should navigate to an accessible stern run and fire a torpedo at the engine"
+    );
+    assert!(
+        max_overlap < 1.0,
+        "bomber penetrated Bastion hull during stern engine run: overlap {max_overlap:.2} m"
+    );
+}
+
+#[test]
 fn carriers_interceptor_prioritizes_enemy_torpedo() {
     let me = mk_unit(1, [0.0, 0.0, 0.0], 1, 0);
     let fighter = mk_unit(2, [0.0, 0.0, -80.0], 2, 0);
@@ -1946,7 +2361,7 @@ fn carriers_turn_fight_stalemate_triggers_boost_extend() {
     let enemy = mk_unit(2, [150.0, 0.0, 0.0], 2, 0);
     let mut ai = carriers_bot(1);
     let mut first_boost = None;
-    for tick in 1..=180u32 {
+    for tick in 1..=260u32 {
         ai.set_heading([-1.0, 0.0, 0.0]);
         let inp = step_carriers_bot(&mut ai, tick, &[me, enemy]);
         if inp.buttons & BTN_BOOST != 0 {
@@ -1955,26 +2370,29 @@ fn carriers_turn_fight_stalemate_triggers_boost_extend() {
         }
     }
     let tick = first_boost.expect("boost extend");
-    assert!(tick > 105, "extend before 3.5 s of stalemate (tick {tick})");
-    assert!(tick <= 120, "extend too late (tick {tick})");
+    assert!(tick > 210, "extend before 7.0 s of stalemate (tick {tick})");
+    assert!(tick <= 230, "extend too late (tick {tick})");
 }
 
 #[test]
 fn carriers_bots_avoid_bastion_bridge_and_flanks_without_penetrating() {
     use rules_space::carriers::{
-        CARRIERS_MAP, CARRIERS_MAP_HASH, carrier_spawn, hull_penetration, launch_direction,
+        CARRIERS_MAP, CARRIERS_MAP_HASH, aurora_rearm_point, carrier_rearm_point, hull_penetration,
         probe_hull_clearance,
     };
     use rules_space::{TEAM_AURORA, TEAM_BASTION};
 
-    // Both teams' bomber rearm points must sit physically clear of the carrier hull (ship radius 4 m).
-    for team in [TEAM_AURORA, TEAM_BASTION] {
-        let spawn = carrier_spawn(team, 0);
-        let home = v_add(spawn, v_scale(launch_direction(team), 140.0));
+    // Both teams' bomber rearm points (both Aurora bays + Bastion) must sit physically clear of
+    // the carrier hull (ship radius 4 m).
+    for (label, home) in [
+        ("aurora bay 0", aurora_rearm_point(0)),
+        ("aurora bay 1", aurora_rearm_point(1)),
+        ("bastion", carrier_rearm_point(TEAM_BASTION)),
+    ] {
         assert_eq!(
             hull_penetration(home, 4.0),
             0.0,
-            "team {team} rearm standoff must be physically clear of carrier hull"
+            "{label} rearm point must be physically clear of carrier hull"
         );
     }
 
@@ -2036,41 +2454,193 @@ fn carriers_bots_avoid_bastion_bridge_and_flanks_without_penetrating() {
 }
 
 #[test]
+fn carriers_flank_shield_gen_outward_normal_and_los() {
+    use rules_space::carriers::{Hull, subsystem_anchors};
+    use rules_space::{KIND_SHIELD_GEN, TEAM_AURORA, TEAM_BASTION};
+
+    let ai = carriers_bot(1);
+    for (team, hull) in [(TEAM_AURORA, Hull::Aurora), (TEAM_BASTION, Hull::Bastion)] {
+        let anchors = subsystem_anchors(hull);
+        for (idx, &(pos, normal)) in anchors.iter().take(2).enumerate() {
+            let shield_gen = DecodedEntity {
+                yaw: normal.z.atan2(normal.x),
+                hp: 600.0,
+                shield: 0.0,
+                ..mk_unit(20 + idx as u32, pos.to_array(), team, KIND_SHIELD_GEN)
+            };
+            let outward = crate::bot_ai::subsystem_outward(shield_gen);
+            assert!(
+                outward[1].abs() < 1e-4 && v_dot(outward, normal.to_array()) > 0.999,
+                "{hull:?} shield gen {idx} outward {outward:?} != {normal:?}"
+            );
+            let open_side = v_add(pos.to_array(), v_scale(outward, 400.0));
+            let opposite_side = v_sub(pos.to_array(), v_scale(outward, 400.0));
+            assert!(
+                ai.has_subsystem_los(open_side, shield_gen),
+                "{hull:?} shield gen {idx} must have clear LOS from open flank"
+            );
+            assert!(
+                !ai.has_subsystem_los(opposite_side, shield_gen),
+                "{hull:?} shield gen {idx} must be occluded from opposite flank"
+            );
+        }
+    }
+}
+
+#[test]
 fn carriers_aurora_bomber_with_zero_torpedoes_rearms_without_hull_collision() {
     use rules_space::carriers::{
-        CARRIERS_MAP, CARRIERS_MAP_HASH, carrier_rearm_point, carrier_spawn, hull_penetration,
+        CARRIERS_MAP, CARRIERS_MAP_HASH, aurora_rearm_point, carrier_spawn, hull_penetration,
     };
     use rules_space::{TEAM_AURORA, TEAM_BASTION};
 
-    let spawn = carrier_spawn(TEAM_AURORA, 0);
-    let rearm = carrier_rearm_point(TEAM_AURORA);
-    assert_eq!(
-        hull_penetration(rearm, 30.0),
-        0.0,
-        "Aurora bomber rearm point must be clear of carrier hull even at probe radius"
-    );
     assert!(
-        v_len(v_sub(rearm, spawn)) < 180.0,
-        "Aurora bomber rearm point must lie within RESUPPLY_RANGE (180 m)"
+        v_len(v_sub(aurora_rearm_point(0), aurora_rearm_point(1))) > 1.0,
+        "Aurora bay 0 and bay 1 rearm points must be distinct"
     );
 
-    let mut ai = SpaceBotAi::new(7);
-    ai.sync_map(CARRIERS_MAP, CARRIERS_MAP_HASH);
+    for slot in [0u32, 1u32] {
+        let spawn = carrier_spawn(TEAM_AURORA, slot as usize);
+        let rearm = aurora_rearm_point(slot);
+        assert_eq!(
+            hull_penetration(rearm, 30.0),
+            0.0,
+            "Aurora bay {slot} bomber rearm point must be clear of carrier hull even at probe radius"
+        );
+        assert!(
+            v_len(v_sub(rearm, spawn)) < 180.0,
+            "Aurora bay {slot} bomber rearm point must lie within RESUPPLY_RANGE (180 m)"
+        );
+
+        let mut ai = SpaceBotAi::new(7 + slot);
+        ai.sync_map(CARRIERS_MAP, CARRIERS_MAP_HASH);
+        ai.clear_launch_phase();
+        ai.set_torpedoes_remaining(0);
+
+        // Start 500 m outside this bay's -X mouth so the bomber selects and rearms at this bay.
+        let mut bot_pos = [rearm[0] - 500.0, rearm[1] - 40.0, rearm[2]];
+        assert_eq!(hull_penetration(bot_pos, 4.0), 0.0);
+        let mut bot_vel = [80.0_f32, 0.0, 0.0];
+        ai.set_heading(v_norm(bot_vel));
+        let enemy = mk_unit(2, [0.0, 0.0, 0.0], TEAM_BASTION, 0);
+
+        let dt = 1.0 / 30.0;
+        let mut max_overlap = 0.0_f32;
+        let mut rearmed = false;
+        for tick in 1..=360u32 {
+            let me = mk_unit(1, bot_pos, TEAM_AURORA, 1);
+            let (inp, vert) = ai.step(
+                dt,
+                1,
+                None,
+                BotDifficulty::Normal,
+                tick,
+                30,
+                tick,
+                &[me, enemy],
+            );
+            step_bot_kinematics(&mut bot_pos, &mut bot_vel, inp, vert, dt);
+            max_overlap = max_overlap.max(hull_penetration(bot_pos, 4.0));
+            if ai.torpedoes_remaining() > 0 {
+                rearmed = true;
+                break;
+            }
+        }
+        assert!(
+            rearmed,
+            "Aurora bomber should reach bay {slot} rearm radius and refill torpedoes (end={bot_pos:?}, rearm={rearm:?}, spawn={spawn:?}, dist_spawn={:.1}, dist_rearm={:.1})",
+            v_len(v_sub(bot_pos, spawn)),
+            v_len(v_sub(bot_pos, rearm)),
+        );
+        assert!(
+            v_len(v_sub(bot_pos, spawn)) < 180.0,
+            "Aurora bomber should rearm at nearest bay {slot}"
+        );
+        assert!(
+            max_overlap < 1.0,
+            "Aurora bomber collided with carrier hull while rearming at bay {slot}: overlap {max_overlap:.2} m"
+        );
+    }
+}
+
+#[test]
+fn bot_ai_ignores_docked_enemies() {
+    let me = mk_unit(1, [0.0, 0.0, 0.0], 1, 0);
+    let docked_near = DecodedEntity {
+        aux: rules_space::DOCK_LANDED,
+        ..mk_unit(2, [0.0, 0.0, -80.0], 2, 0)
+    };
+    let flying_far = mk_unit(3, [0.0, 0.0, -300.0], 2, 0);
+    let mut ai = carriers_bot(1);
     ai.clear_launch_phase();
-    ai.set_torpedoes_remaining(0);
+    step_carriers_bot(&mut ai, 1, &[me, docked_near, flying_far]);
+    assert_eq!(
+        ai.tracked_target(),
+        Some(3),
+        "bot AI must ignore docked enemy (aux != 0) and target airborne enemy"
+    );
 
-    // Start outside Aurora's starboard flank, 600 m away, so the bot must navigate back to rearm.
-    let mut bot_pos = [spawn[0] + 550.0, spawn[1] - 40.0, spawn[2] - 250.0];
-    assert_eq!(hull_penetration(bot_pos, 4.0), 0.0);
-    let mut bot_vel = [-80.0_f32, 0.0, 40.0];
-    ai.set_heading(v_norm(bot_vel));
-    let enemy = mk_unit(2, [0.0, 0.0, 0.0], TEAM_BASTION, 0);
+    let mut ai_only_docked = carriers_bot(1);
+    ai_only_docked.clear_launch_phase();
+    step_carriers_bot(&mut ai_only_docked, 1, &[me, docked_near]);
+    assert_eq!(
+        ai_only_docked.tracked_target(),
+        None,
+        "bot AI must not target a lone docked enemy"
+    );
+}
 
+#[test]
+fn carriers_normal_bot_tail_chasing_straight_target_fires() {
+    let mut ai = carriers_bot(1);
+    ai.clear_launch_phase();
+    ai.set_heading([1.0, 0.0, 0.0]);
     let dt = 1.0 / 30.0;
-    let mut max_overlap = 0.0_f32;
-    let mut rearmed = false;
-    for tick in 1..=360u32 {
-        let me = mk_unit(1, bot_pos, TEAM_AURORA, 1);
+    let mut fired = 0u32;
+    for tick in 1..=60u32 {
+        let t = tick as f32 * dt;
+        let me = mk_unit(1, [80.0 * t, 0.0, 0.0], 1, 0);
+        let enemy = mk_unit(2, [150.0 + 80.0 * t, 0.0, 0.0], 2, 0);
+        let inp = step_carriers_bot(&mut ai, tick, &[me, enemy]);
+        if inp.buttons & BTN_FIRE != 0 {
+            fired += 1;
+        }
+    }
+    assert!(
+        fired > 0,
+        "carriers Normal bot tail-chasing a straight-flying target must fire"
+    );
+}
+
+#[test]
+fn carriers_normal_bot_does_not_fire_30_deg_off_nose() {
+    let angle = 30.0_f32.to_radians();
+    let me = mk_unit(1, [0.0, 0.0, 0.0], 1, 0);
+    let enemy = mk_unit(2, [150.0 * angle.cos(), 0.0, 150.0 * angle.sin()], 2, 0);
+    let mut ai = carriers_bot(1);
+    ai.clear_launch_phase();
+    for tick in 1..=60u32 {
+        ai.set_heading([1.0, 0.0, 0.0]);
+        let inp = step_carriers_bot(&mut ai, tick, &[me, enemy]);
+        assert_eq!(
+            inp.buttons & BTN_FIRE,
+            0,
+            "target 30 deg off nose must not trigger fire (tick {tick})"
+        );
+    }
+}
+
+#[test]
+fn carriers_normal_bot_plain_chase_has_no_boost_and_capped_thrust() {
+    let mut ai = carriers_bot(1);
+    ai.clear_launch_phase();
+    ai.set_heading([1.0, 0.0, 0.0]);
+    let dt = 1.0 / 30.0;
+    let max_thrust_frac = 120.0 / 130.0;
+    for tick in 1..=30u32 {
+        let t = tick as f32 * dt;
+        let me = mk_unit(1, [80.0 * t, 0.0, 0.0], 1, 0);
+        let enemy = mk_unit(2, [220.0 + 80.0 * t, 0.0, 0.0], 2, 0);
         let (inp, vert) = ai.step(
             dt,
             1,
@@ -2081,19 +2651,408 @@ fn carriers_aurora_bomber_with_zero_torpedoes_rearms_without_hull_collision() {
             tick,
             &[me, enemy],
         );
-        step_bot_kinematics(&mut bot_pos, &mut bot_vel, inp, vert, dt);
-        max_overlap = max_overlap.max(hull_penetration(bot_pos, 4.0));
-        if ai.torpedoes_remaining() > 0 {
-            rearmed = true;
+        assert_eq!(
+            inp.buttons & BTN_BOOST,
+            0,
+            "plain chase must not boost (tick {tick})"
+        );
+        let thrust_mag = ((f32::from(inp.move_x.max(-127)) / 127.0).powi(2)
+            + (f32::from(vert.max(-127)) / 127.0).powi(2)
+            + (f32::from(inp.move_y.max(-127)) / 127.0).powi(2))
+        .sqrt();
+        assert!(
+            thrust_mag <= max_thrust_frac + 1e-3,
+            "plain chase thrust {thrust_mag:.3} exceeds {max_thrust_frac:.3} (tick {tick})"
+        );
+    }
+}
+
+#[test]
+fn carriers_normal_bot_laser_aim_misses_6m_sphere_frequently() {
+    let me = mk_unit(1, [0.0, 0.0, 0.0], 1, 0);
+    let target_pos = [150.0, 0.0, 0.0];
+    let enemy = mk_unit(2, target_pos, 2, 0);
+    let mut ai = carriers_bot(1);
+    ai.clear_launch_phase();
+    let mut shots = 0u32;
+    let mut misses = 0u32;
+    for tick in 1..=1200u32 {
+        ai.set_heading([1.0, 0.0, 0.0]);
+        let inp = step_carriers_bot(&mut ai, tick, &[me, enemy]);
+        if inp.buttons & BTN_FIRE != 0 {
+            shots += 1;
+            let aim = rules_space::decode_aim_oct(inp.aim_oct_x, inp.aim_oct_y)
+                .expect("carriers laser shot must encode aim_oct");
+            let proj = v_dot(target_pos, aim);
+            let miss_dist = v_len(v_sub(target_pos, v_scale(aim, proj)));
+            if miss_dist > 6.0 {
+                misses += 1;
+            }
+        }
+    }
+    assert!(shots >= 80, "expected >= 80 shots, got {shots}");
+    // Normal aim_error_m = 11.0 must miss a 6 m sphere often enough to be outflown
+    // (the old 1.8 m error never missed).
+    let miss_rate = misses as f32 / shots as f32;
+    assert!(
+        miss_rate > 0.25,
+        "expected >25% misses on 6 m sphere at 150 m, got {misses}/{shots} ({:.1}%)",
+        miss_rate * 100.0
+    );
+}
+
+#[test]
+fn carriers_easy_never_boosts_in_extend_stalemate_or_intercept() {
+    use rules_space::{KIND_BOMBER, KIND_FIGHTER, KIND_SHIELD_GEN, KIND_TORPEDO};
+
+    let dt = 1.0 / 30.0;
+
+    // 1. Torpedo intercept >150 m (would normally request boost=true).
+    let mut ai = carriers_bot(1);
+    ai.clear_launch_phase();
+    let me = mk_unit(1, [0.0, 0.0, 0.0], 1, KIND_FIGHTER);
+    let torp = mk_unit(2, [500.0, 0.0, 0.0], 2, KIND_TORPEDO);
+    for tick in 1..=120u32 {
+        let (inp, _) = ai.step(
+            dt,
+            1,
+            None,
+            BotDifficulty::Easy,
+            tick,
+            30,
+            tick,
+            &[me, torp],
+        );
+        assert_eq!(
+            inp.buttons & BTN_BOOST,
+            0,
+            "Easy carriers bot must never boost on torpedo intercept (tick {tick})"
+        );
+    }
+
+    // 2. Turn-fight stalemate against an enemy fighter.
+    let mut ai = carriers_bot(2);
+    ai.clear_launch_phase();
+    let enemy = mk_unit(2, [0.0, 0.0, 120.0], 2, KIND_FIGHTER);
+    for tick in 1..=360u32 {
+        ai.set_heading([1.0, 0.0, 0.0]);
+        let (inp, _) = ai.step(
+            dt,
+            1,
+            None,
+            BotDifficulty::Easy,
+            tick,
+            30,
+            tick,
+            &[me, enemy],
+        );
+        assert_eq!(
+            inp.buttons & BTN_BOOST,
+            0,
+            "Easy carriers bot must never boost on stalemate extend (tick {tick})"
+        );
+    }
+
+    // 3. Bomber post-pass extend on a close subsystem.
+    let mut ai = carriers_bot(3);
+    ai.clear_launch_phase();
+    let bomber = mk_unit(1, [0.0, 0.0, 0.0], 1, KIND_BOMBER);
+    let shield_gen = mk_unit(2, [100.0, 0.0, 0.0], 2, KIND_SHIELD_GEN);
+    for tick in 1..=180u32 {
+        let (inp, _) = ai.step(
+            dt,
+            1,
+            None,
+            BotDifficulty::Easy,
+            tick,
+            30,
+            tick,
+            &[bomber, shield_gen],
+        );
+        assert_eq!(
+            inp.buttons & BTN_BOOST,
+            0,
+            "Easy carriers bomber must never boost on extend (tick {tick})"
+        );
+    }
+}
+
+#[test]
+fn carriers_normal_boost_burst_and_cooldown_budget() {
+    use rules_space::{KIND_FIGHTER, KIND_TORPEDO};
+
+    let dt = 1.0 / 30.0;
+    let mut ai = carriers_bot(1);
+    ai.clear_launch_phase();
+    let me = mk_unit(1, [0.0, 0.0, 0.0], 1, KIND_FIGHTER);
+    let torp = mk_unit(2, [600.0, 0.0, 0.0], 2, KIND_TORPEDO);
+
+    let mut cur_burst = 0u32;
+    let mut max_burst = 0u32;
+    let mut cur_gap = 0u32;
+    let mut min_gap_between_bursts = u32::MAX;
+    let mut saw_first_burst = false;
+    let mut saw_second_burst = false;
+
+    for tick in 1..=600u32 {
+        let (inp, _) = ai.step(
+            dt,
+            1,
+            None,
+            BotDifficulty::Normal,
+            tick,
+            30,
+            tick,
+            &[me, torp],
+        );
+        let boosted = (inp.buttons & BTN_BOOST) != 0;
+        if boosted {
+            if saw_first_burst && cur_burst == 0 {
+                min_gap_between_bursts = min_gap_between_bursts.min(cur_gap);
+                saw_second_burst = true;
+            }
+            saw_first_burst = true;
+            cur_gap = 0;
+            cur_burst += 1;
+            max_burst = max_burst.max(cur_burst);
+        } else {
+            cur_burst = 0;
+            if saw_first_burst {
+                cur_gap += 1;
+            }
+        }
+    }
+
+    assert!(
+        saw_second_burst,
+        "Normal bot should boost again after cooldown"
+    );
+    assert!(
+        max_burst <= 75,
+        "Normal boost burst must be <= 2.5 s (75 ticks), got {max_burst} ticks"
+    );
+    assert!(
+        min_gap_between_bursts >= 240,
+        "Normal boost cooldown must be >= 8.0 s (240 ticks), got {min_gap_between_bursts} ticks"
+    );
+}
+
+#[test]
+fn carriers_easy_and_normal_target_nearby_human_with_attacker_cap() {
+    use rules_space::{KIND_FIGHTER, KIND_SHIELD_GEN};
+
+    let dt = 1.0 / 30.0;
+    let human = mk_unit(10, [0.0, 0.0, 0.0], 2, KIND_FIGHTER);
+    let shield_gen = mk_unit(20, [400.0, 0.0, 0.0], 2, KIND_SHIELD_GEN);
+    let bot1 = mk_unit(1, [300.0, 0.0, 0.0], 1, KIND_FIGHTER);
+    let bot2 = mk_unit(2, [500.0, 0.0, 0.0], 1, KIND_FIGHTER);
+    let bot3 = mk_unit(3, [700.0, 0.0, 0.0], 1, KIND_FIGHTER);
+    let snap = [bot1, bot2, bot3, human, shield_gen];
+
+    // Easy cap = 1: closest fighter (1) targets human (10), others fall through to shield gen (20).
+    let mut easy_targets = Vec::new();
+    for id in [1u32, 2, 3] {
+        let mut ai = carriers_bot(id);
+        ai.clear_launch_phase();
+        ai.step(dt, id, Some(10), BotDifficulty::Easy, 1, 30, 1, &snap);
+        easy_targets.push(ai.tracked_target());
+    }
+    assert_eq!(easy_targets, vec![Some(10), Some(20), Some(20)]);
+
+    // Normal cap = 2: two closest fighters (1, 2) target human (10), third (3) targets shield gen (20).
+    let mut normal_targets = Vec::new();
+    for id in [1u32, 2, 3] {
+        let mut ai = carriers_bot(id);
+        ai.clear_launch_phase();
+        ai.step(dt, id, Some(10), BotDifficulty::Normal, 1, 30, 1, &snap);
+        normal_targets.push(ai.tracked_target());
+    }
+    assert_eq!(normal_targets, vec![Some(10), Some(10), Some(20)]);
+
+    // Beyond 1.5 km, Easy fighter skips the human and picks the shield gen.
+    let far_human = mk_unit(10, [1900.0, 0.0, 0.0], 2, KIND_FIGHTER);
+    let mut ai = carriers_bot(1);
+    ai.clear_launch_phase();
+    ai.step(
+        dt,
+        1,
+        Some(10),
+        BotDifficulty::Easy,
+        1,
+        30,
+        1,
+        &[bot1, far_human, shield_gen],
+    );
+    assert_eq!(ai.tracked_target(), Some(20));
+}
+
+#[test]
+fn carriers_easy_fire_delay_and_jinking_recovery() {
+    use rules_space::KIND_FIGHTER;
+
+    let dt = 1.0 / 30.0;
+    let me = mk_unit(1, [0.0, 0.0, 0.0], 1, KIND_FIGHTER);
+    let ahead = mk_unit(2, [140.0, 0.0, 0.0], 2, KIND_FIGHTER);
+    let off_nose = mk_unit(2, [0.0, 0.0, 140.0], 2, KIND_FIGHTER);
+
+    // Continuous solution: first shot must not occur before 2.0 s (tick 60).
+    let mut ai = carriers_bot(1);
+    ai.clear_launch_phase();
+    let mut first_shot_tick = None;
+    for tick in 1..=120u32 {
+        ai.set_heading([1.0, 0.0, 0.0]);
+        let (inp, _) = ai.step(
+            dt,
+            1,
+            Some(2),
+            BotDifficulty::Easy,
+            tick,
+            30,
+            tick,
+            &[me, ahead],
+        );
+        if inp.buttons & BTN_FIRE != 0 {
+            first_shot_tick = Some(tick);
+            break;
+        }
+    }
+    let first = first_shot_tick.expect("Easy bot must fire after accumulating 2.0 s solution");
+    assert!(
+        first >= 60,
+        "Easy bot fired too early at tick {first} (< 60 / 2.0 s)"
+    );
+
+    // Jinking target: on-solution for 12 ticks, off-solution for 3 ticks (net +6 ticks per 15-tick
+    // cycle with 2x decay) must still be shot within a bounded time.
+    let mut ai = carriers_bot(1);
+    ai.clear_launch_phase();
+    let mut jink_shot_tick = None;
+    for tick in 1..=240u32 {
+        ai.set_heading([1.0, 0.0, 0.0]);
+        let enemy = if (tick - 1) % 15 < 12 {
+            ahead
+        } else {
+            off_nose
+        };
+        let (inp, _) = ai.step(
+            dt,
+            1,
+            Some(2),
+            BotDifficulty::Easy,
+            tick,
+            30,
+            tick,
+            &[me, enemy],
+        );
+        if inp.buttons & BTN_FIRE != 0 {
+            jink_shot_tick = Some(tick);
             break;
         }
     }
     assert!(
-        rearmed,
-        "Aurora bomber should reach rearm radius and refill torpedoes"
+        jink_shot_tick.is_some(),
+        "Easy bot must still shoot a jinking target within 8 s despite brief solution drops"
     );
-    assert!(
-        max_overlap < 1.0,
-        "Aurora bomber collided with carrier hull while rearming: overlap {max_overlap:.2} m"
+}
+
+#[test]
+fn carriers_shield_stage_immunity_and_core_unlock() {
+    use rules_space::{
+        KIND_BOMBER, KIND_CARRIER_CORE, KIND_CARRIER_ENGINE, KIND_CARRIER_TURRET, KIND_FIGHTER,
+        KIND_SHIELD_GEN, TEAM_AURORA, TEAM_BASTION,
+    };
+
+    let dt = 1.0 / 30.0;
+    let fighter = mk_unit(1, [0.0, 0.0, 0.0], TEAM_AURORA, KIND_FIGHTER);
+    let bomber = mk_unit(1, [0.0, 0.0, 0.0], TEAM_AURORA, KIND_BOMBER);
+    // Turret and core are closer than the shield gen and engine so priority must override distance.
+    let turret = mk_unit(10, [200.0, 0.0, 0.0], TEAM_BASTION, KIND_CARRIER_TURRET);
+    let engine = mk_unit(11, [350.0, 0.0, 0.0], TEAM_BASTION, KIND_CARRIER_ENGINE);
+    let shield_gen = mk_unit(12, [500.0, 0.0, 0.0], TEAM_BASTION, KIND_SHIELD_GEN);
+    let core = mk_unit(13, [150.0, 0.0, 0.0], TEAM_BASTION, KIND_CARRIER_CORE);
+
+    // Stage 1: shield gen alive -> both fighter and bomber pick shield gen (12).
+    for (unit, diff) in [
+        (fighter, BotDifficulty::Easy),
+        (fighter, BotDifficulty::Hard),
+        (bomber, BotDifficulty::Normal),
+    ] {
+        let mut ai = carriers_bot(1);
+        ai.clear_launch_phase();
+        ai.step(
+            dt,
+            1,
+            None,
+            diff,
+            1,
+            30,
+            1,
+            &[unit, turret, engine, shield_gen, core],
+        );
+        assert_eq!(
+            ai.tracked_target(),
+            Some(12),
+            "must pick shield gen while any enemy shield gen lives"
+        );
+    }
+
+    // Stage 2: shield gen dead, engine + turret alive -> turret/engine eligible, core still locked.
+    let mut dead_gen = shield_gen;
+    dead_gen.alive = false;
+    let mut f_ai = carriers_bot(1);
+    f_ai.clear_launch_phase();
+    f_ai.step(
+        dt,
+        1,
+        None,
+        BotDifficulty::Normal,
+        1,
+        30,
+        1,
+        &[fighter, turret, engine, dead_gen, core],
+    );
+    assert_eq!(
+        f_ai.tracked_target(),
+        Some(10),
+        "fighter picks turret once shield gens are dead"
+    );
+
+    let mut b_ai = carriers_bot(2);
+    b_ai.clear_launch_phase();
+    b_ai.step(
+        dt,
+        1,
+        None,
+        BotDifficulty::Normal,
+        1,
+        30,
+        1,
+        &[bomber, turret, engine, dead_gen, core],
+    );
+    assert_eq!(
+        b_ai.tracked_target(),
+        Some(11),
+        "bomber picks engine once shield gens are dead"
+    );
+
+    // Stage 3: shield gen AND engine dead, turret still alive -> core unlocks (turrets no longer lock core).
+    let mut dead_engine = engine;
+    dead_engine.alive = false;
+    let mut b_ai = carriers_bot(3);
+    b_ai.clear_launch_phase();
+    b_ai.step(
+        dt,
+        1,
+        None,
+        BotDifficulty::Normal,
+        1,
+        30,
+        1,
+        &[bomber, turret, dead_engine, dead_gen, core],
+    );
+    assert_eq!(
+        b_ai.tracked_target(),
+        Some(13),
+        "bomber must target unlocked core once shield gens and engines are dead, even with turrets alive"
     );
 }

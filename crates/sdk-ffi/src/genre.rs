@@ -36,6 +36,15 @@ pub struct BasicInput {
     /// Octahedral 3D aim (`(0, 0)` = unset); consumed by the space `carriers` map only.
     pub aim_oct_x: i16,
     pub aim_oct_y: i16,
+    /// Space shield command (`0` none, `1` equalize, `2..=5` transfer to front/rear/left/right).
+    pub space_shield_cmd: u8,
+    /// Space ship absolute roll angle (`round(roll_rad / PI * 127)` in `[-127, 127]`).
+    pub space_roll: i8,
+    /// Explicit space missile target owner id (`0` = server cone search / torpedo target).
+    pub space_missile_target: u32,
+    /// Octahedral 3D ship nose direction (`(0, 0)` = unset); sent on all space maps.
+    pub space_nose_oct_x: i16,
+    pub space_nose_oct_y: i16,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -66,6 +75,7 @@ pub struct DecodedEntity {
     pub shot_seq: u8,
     pub weapon: u8,
     pub character: u8,
+    pub aux: u8,
 }
 
 pub trait InputBuffer: Send {
@@ -137,18 +147,27 @@ mod space {
         if (input.buttons & BTN_DRIFT) != 0 {
             buttons |= SPACE_BTN_FLIGHT_ASSIST_OFF;
         }
+        let shield_cmd = input.space_shield_cmd.min(rules_space::CMD_DOCK_TOGGLE);
+        buttons |= (shield_cmd << rules_space::SHIELD_CMD_SHIFT) & rules_space::SHIELD_CMD_MASK;
         SpaceInput {
             thrust_x: input.move_x,
             thrust_y,
             thrust_z: input.move_y,
             pitch: 0,
             yaw: 0,
-            roll: 0,
+            roll: input.space_roll,
             buttons,
             aim_oct_x: input.aim_oct_x,
             aim_oct_y: input.aim_oct_y,
+            missile_target: input.space_missile_target,
+            nose_oct_x: input.space_nose_oct_x,
+            nose_oct_y: input.space_nose_oct_y,
             client_tick,
         }
+    }
+
+    fn q4(v: u8) -> u8 {
+        ((u16::from(v) + 8) / 17).min(15) as u8
     }
 
     impl InputBuffer for SpaceBuf {
@@ -179,21 +198,31 @@ mod space {
 
         fn decode_entity(&self, id: u64, data: &[u8]) -> Option<DecodedEntity> {
             let f = rules_space::read_entity(&mut FieldReader::new(data))?;
+            let (pitch, hp, shield, shot_seq, weapon) = if f.kind == rules_space::KIND_PLASMA
+                || f.kind == rules_space::KIND_CARRIER_TURRET
+            {
+                (f.shield, f.hull, 0.0, 0, 0)
+            } else {
+                let shot_seq = (q4(f.shield_quads[0]) << 4) | q4(f.shield_quads[1]);
+                let weapon = (q4(f.shield_quads[2]) << 4) | q4(f.shield_quads[3]);
+                (0.0, f.hull, f.shield, shot_seq, weapon)
+            };
             Some(DecodedEntity {
                 id,
                 x: f.x,
                 y: f.y,
                 z: f.z,
                 yaw: f.yaw,
-                pitch: 0.0,
+                pitch,
                 owner: f.owner,
                 team: f.team,
-                hp: f.hull,
-                shield: f.shield,
+                hp,
+                shield,
                 alive: f.alive,
-                shot_seq: 0,
-                weapon: 0,
+                shot_seq,
+                weapon,
                 character: f.kind,
+                aux: f.aux,
             })
         }
 
@@ -209,12 +238,16 @@ mod space {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use sim::FieldWriter;
 
         #[test]
         fn to_space_input_maps_missile_without_bleeding_other_flags() {
             let space = to_space_input(
                 BasicInput {
                     buttons: BTN_FIRE_MISSILE,
+                    space_missile_target: 77,
+                    space_nose_oct_x: 1234,
+                    space_nose_oct_y: -5678,
                     ..BasicInput::default()
                 },
                 0,
@@ -224,6 +257,128 @@ mod space {
             assert_eq!(space.buttons & SPACE_BTN_FLIGHT_ASSIST_OFF, 0);
             assert_eq!(space.buttons & SPACE_BTN_BOOST, 0);
             assert_eq!(space.buttons & SPACE_BTN_FIRE_LASER, 0);
+            assert_eq!(space.missile_target, 77);
+            assert_eq!((space.nose_oct_x, space.nose_oct_y), (1234, -5678));
+        }
+
+        #[test]
+        fn decode_entity_unpacks_turret_pitch_and_aux() {
+            let mut w = FieldWriter::default();
+            w.write_f32(1.0);
+            w.write_f32(2.0);
+            w.write_f32(3.0);
+            w.write_u32(0); // owner
+            w.write_f32(80.0); // hull
+            w.write_f32(0.45); // pitch encoded in shield slot
+            w.write_u8(1); // alive
+            w.write_u8(rules_space::TEAM_AURORA);
+            w.write_u8(rules_space::KIND_CARRIER_TURRET);
+            w.write_f32(1.25); // yaw
+            for _ in 0..4 {
+                w.write_u8(0);
+            }
+            w.write_u8(rules_space::AUX_TURRET_ENGAGED);
+            let decoded = SpaceCodec
+                .decode_entity(9, w.as_bytes())
+                .expect("decoded turret");
+            assert_eq!(decoded.character, rules_space::KIND_CARRIER_TURRET);
+            assert!((decoded.yaw - 1.25).abs() < 1e-5);
+            assert!((decoded.pitch - 0.45).abs() < 1e-5);
+            assert_eq!(decoded.shield, 0.0);
+            assert_eq!(decoded.aux, rules_space::AUX_TURRET_ENGAGED);
+        }
+
+        #[test]
+        fn to_space_input_maps_shield_cmd_and_roll() {
+            let space = to_space_input(
+                BasicInput {
+                    space_shield_cmd: rules_space::SHIELD_CMD_LEFT,
+                    space_roll: -64,
+                    ..BasicInput::default()
+                },
+                0,
+                99,
+            );
+            assert_eq!(
+                (space.buttons & rules_space::SHIELD_CMD_MASK) >> rules_space::SHIELD_CMD_SHIFT,
+                rules_space::SHIELD_CMD_LEFT
+            );
+            assert_eq!(space.roll, -64);
+
+            let dock = to_space_input(
+                BasicInput {
+                    space_shield_cmd: rules_space::CMD_DOCK_TOGGLE,
+                    ..BasicInput::default()
+                },
+                0,
+                100,
+            );
+            assert_eq!(
+                (dock.buttons & rules_space::SHIELD_CMD_MASK) >> rules_space::SHIELD_CMD_SHIFT,
+                rules_space::CMD_DOCK_TOGGLE
+            );
+            let clamped = to_space_input(
+                BasicInput {
+                    space_shield_cmd: 7,
+                    ..BasicInput::default()
+                },
+                0,
+                101,
+            );
+            assert_eq!(
+                (clamped.buttons & rules_space::SHIELD_CMD_MASK) >> rules_space::SHIELD_CMD_SHIFT,
+                rules_space::CMD_DOCK_TOGGLE
+            );
+        }
+
+        #[test]
+        fn decode_entity_packs_shield_quads_and_decodes_plasma_bolts() {
+            let mut fw = FieldWriter::default();
+            fw.write_f32(10.0);
+            fw.write_f32(20.0);
+            fw.write_f32(30.0);
+            fw.write_u32(7);
+            fw.write_f32(80.0);
+            fw.write_f32(60.0);
+            fw.write_u8(1);
+            fw.write_u8(1);
+            fw.write_u8(rules_space::KIND_FIGHTER);
+            fw.write_f32(0.5);
+            fw.write_u8(255); // front -> 15
+            fw.write_u8(170); // rear  -> 10
+            fw.write_u8(85); // left   -> 5
+            fw.write_u8(0); // right   -> 0
+            fw.write_u8(rules_space::DOCK_LANDED);
+            let ship = SpaceCodec.decode_entity(1, fw.as_bytes()).unwrap();
+            assert_eq!(ship.shot_seq, (15 << 4) | 10);
+            assert_eq!(ship.weapon, 5 << 4);
+            assert_eq!(ship.pitch, 0.0);
+            assert_eq!(ship.shield, 60.0);
+            assert_eq!(ship.aux, rules_space::DOCK_LANDED);
+
+            let mut bw = FieldWriter::default();
+            bw.write_f32(1.0);
+            bw.write_f32(2.0);
+            bw.write_f32(3.0);
+            bw.write_u32(42);
+            bw.write_f32(650.0); // speed
+            bw.write_f32(-0.35); // pitch rad
+            bw.write_u8(1);
+            bw.write_u8(2);
+            bw.write_u8(rules_space::KIND_PLASMA);
+            bw.write_f32(1.1);
+            for _ in 0..4 {
+                bw.write_u8(0);
+            }
+            bw.write_u8(0);
+            let bolt = SpaceCodec.decode_entity(2, bw.as_bytes()).unwrap();
+            assert_eq!(bolt.character, rules_space::KIND_PLASMA);
+            assert_eq!(bolt.hp, 650.0);
+            assert_eq!(bolt.pitch, -0.35);
+            assert_eq!(bolt.shield, 0.0);
+            assert_eq!(bolt.shot_seq, 0);
+            assert_eq!(bolt.weapon, 0);
+            assert_eq!(bolt.aux, 0);
         }
     }
 }
@@ -332,6 +487,7 @@ mod fps {
                 shot_seq: f.shot_seq,
                 weapon: f.weapon,
                 character: f.character,
+                aux: 0,
             })
         }
 
@@ -551,6 +707,7 @@ mod moba {
                 shot_seq: f.cast_seq,
                 weapon: f.status_flags,
                 character: (f.kind & 0x03) | (f.level.min(63) << 2),
+                aux: 0,
             })
         }
 
@@ -749,6 +906,7 @@ mod survival_genre {
                 shot_seq: f.shot_seq,
                 weapon: f.weapon,
                 character: f.kind,
+                aux: 0,
             })
         }
 
@@ -818,6 +976,7 @@ mod test_genre {
                 shot_seq: 0,
                 weapon: 0,
                 character: 0,
+                aux: 0,
             })
         }
 

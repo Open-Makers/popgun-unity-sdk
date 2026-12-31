@@ -22,15 +22,15 @@ const fn fnv1a64(bytes: &[u8]) -> u64 {
 }
 
 /// Stable non-zero identity announced in `Welcome.map_hash`; bump the version on layout changes.
-pub const CARRIERS_MAP_HASH: u64 = fnv1a64(b"popgun-space/carriers/v4");
+pub const CARRIERS_MAP_HASH: u64 = fnv1a64(b"popgun-space/carriers/v7");
 
 /// True when a client `Welcome` announces the carriers layout.
 pub fn is_carriers_map(map_name: &str, map_hash: u64) -> bool {
     map_hash == CARRIERS_MAP_HASH && map_name == CARRIERS_MAP
 }
 
-const AURORA_ORIGIN: [f32; 3] = [-1985.0, -80.0, -915.0];
-const BASTION_ORIGIN: [f32; 3] = [2155.0, 240.0, 945.0];
+const AURORA_ORIGIN: [f32; 3] = [-3555.0, -200.0, -1620.0];
+const BASTION_ORIGIN: [f32; 3] = [3725.0, 360.0, 1650.0];
 // Bastion yaw is -72 degrees; constants keep the layout free of platform libm differences.
 const BASTION_COS: f32 = 0.309_017;
 const BASTION_SIN: f32 = -0.951_056_5;
@@ -67,9 +67,9 @@ pub fn bastion_to_server(local: [f32; 3]) -> Vec3 {
     ])
 }
 
-/// Server-space Z coordinate past the Aurora hangar bow doorway (`local +X = 220 m`).
-pub fn aurora_hangar_clear_z() -> f32 {
-    aurora_to_server([220.0, 0.0, 0.0]).z
+/// Server-space X coordinate past the Aurora lateral hangar mouths (`local -Y = -350 m`).
+pub fn aurora_hangar_clear_x() -> f32 {
+    aurora_to_server([0.0, -350.0, 0.0]).x
 }
 
 fn hull_sphere(center: Vec3, radius: f32) -> Obstacle {
@@ -111,13 +111,26 @@ pub fn carriers_obstacles() -> Vec<Obstacle> {
     obstacles
 }
 
-/// Human spawn inside the enclosed Aurora hangar, heading Unreal `+X` out of the open exit;
-/// distinct per player id (256 points).
+/// Human spawn interleaved across Aurora's two lateral `-Y` hangar bays (`slot & 1` selects
+/// Bay 01 vs Bay 02), heading Unreal `-Y` (server `-X`) out of the open mouths; distinct per
+/// player id (256 points, 128 per bay).
 pub fn human_spawn(player: u32) -> Vec3 {
+    let bay = (player & 1) as usize;
+    let local = player >> 1;
+    let col = local % 16;
+    let row = (local / 16) % 4;
+    let layer = (local / 64) % 2;
+    let signed_col = if col.is_multiple_of(2) {
+        (col / 2) as i32
+    } else {
+        -((col / 2 + 1) as i32)
+    };
+    let (xa, xb) = AURORA_HANGAR_BAYS_X[bay];
+    let x_center = ((xa + xb) * 0.5) as f32;
     aurora_to_server([
-        -90.0 + 12.0 * ((player / 8) % 8) as f32,
-        -135.0 + 10.0 * (player % 8) as f32,
-        100.0 + 10.0 * ((player / 64) % 4) as f32,
+        x_center + 12.0 * signed_col as f32,
+        -244.0 + 16.0 * row as f32,
+        -27.0 + 16.0 * layer as f32,
     ])
 }
 
@@ -187,14 +200,11 @@ const AURORA_RECESSES: [(f64, f64); 4] = [
 const AURORA_RECESS_DEPTH: f64 = 34.0;
 const BASTION_BAY_X: (f64, f64) = (-120.0, 400.0);
 const BASTION_BAY_DEPTH: f64 = 95.0;
-/// Open exit: the hangar has no wall at `x = HANGAR_X.1`.
-const HANGAR_BOXES: [[f64; 6]; 5] = [
-    [-150.0, -164.0, 50.0, 180.0, -36.0, 65.0], // floor, sunk into the solid deck
-    [-150.0, -164.0, 50.0, -140.0, -36.0, 150.0], // rear wall
-    [-150.0, -164.0, 50.0, 180.0, -158.0, 150.0], // outboard side wall
-    [-150.0, -42.0, 50.0, 180.0, -36.0, 150.0], // inboard side wall
-    [-150.0, -164.0, 144.0, 180.0, -36.0, 150.0], // roof
-];
+/// Authored Aurora twin lateral `-Y` hangar cuts (UE local metres):
+/// Bay 01 `x[-590, -340]`, Bay 02 `x[-920, -670]` with an 80 m solid divider `x[-670, -590]`.
+const AURORA_HANGAR_BAYS_X: [(f64, f64); 2] = [(-590.0, -340.0), (-920.0, -670.0)];
+const AURORA_HANGAR_Y: (f64, f64) = (-350.0, -170.0);
+const AURORA_HANGAR_Z: (f64, f64) = (-50.0, 12.0);
 
 struct Profile {
     /// `[x, half_width, top_height, bottom_height, centre_z]`, ascending `x`.
@@ -411,9 +421,19 @@ fn aurora_boxes() -> Vec<[f64; 6]> {
         ]);
         forced.extend([xa, xb]);
     }
+    // Twin lateral hangar bays open to Unreal -Y, separated by an 80 m solid divider [-670, -590].
+    for (xa, xb) in AURORA_HANGAR_BAYS_X {
+        cuts.push([
+            xa,
+            AURORA_HANGAR_Y.0,
+            AURORA_HANGAR_Z.0,
+            xb,
+            AURORA_HANGAR_Y.1,
+            AURORA_HANGAR_Z.1,
+        ]);
+        forced.extend([xa, xb]);
+    }
     let mut boxes = hull_body(&p, &forced, &cuts);
-
-    boxes.extend(HANGAR_BOXES);
 
     boxes.extend(bridge_boxes(&p, [-470.0, 150.0]));
 
@@ -444,23 +464,28 @@ fn aurora_boxes() -> Vec<[f64; 6]> {
     boxes
 }
 
-fn bastion_boxes() -> Vec<[f64; 6]> {
+fn bastion_bay_cut() -> [f64; 6] {
     let p = bastion_profile();
-    let forced = [SPINE_X.0, SPINE_X.1, BASTION_BAY_X.0, BASTION_BAY_X.1];
     // Starboard flank hangar bay (open to Unreal -Y), sized at the bay mid-point like the art.
     let xm = (BASTION_BAY_X.0 + BASTION_BAY_X.1) / 2.0;
     let s = p.at(xm);
     let (w, ht, hb, zc) = (s[0], s[1], s[2], s[3]);
     let r4 = zc + ht * p.shoulder - 8.0;
     let r5 = zc - 0.38 * hb;
-    let bay = [
+    [
         BASTION_BAY_X.0,
         -1000.0,
         r4 + (r5 - r4) * 0.98,
         BASTION_BAY_X.1,
         -(w - BASTION_BAY_DEPTH),
         r4 + (r5 - r4) * 0.34,
-    ];
+    ]
+}
+
+fn bastion_boxes() -> Vec<[f64; 6]> {
+    let p = bastion_profile();
+    let forced = [SPINE_X.0, SPINE_X.1, BASTION_BAY_X.0, BASTION_BAY_X.1];
+    let bay = bastion_bay_cut();
     let mut boxes = hull_body(&p, &forced, &[bay]);
 
     boxes.extend(bridge_boxes(&p, [0.0, 0.0]));
@@ -759,15 +784,231 @@ pub fn probe_hull_clearance(from: [f32; 3], to: [f32; 3], radius: f32) -> Option
     sweep_hulls(Vec3::from(from), Vec3::from(to), radius).map(|c| (c.t, c.normal.to_array()))
 }
 
-/// True inside `team`'s own carrier hangar bay (`1` Aurora, otherwise Bastion), including the
-/// doorway apron.
+/// True inside `team`'s own carrier hangar bay (`1` Aurora twin `-Y` bays excluding the 80 m
+/// divider, otherwise Bastion), including the doorway apron.
 pub fn is_in_team_hangar_zone(team: u8, pos: Vec3) -> bool {
-    let (hull, lo, hi) = match hull_of_team(team) {
-        Hull::Aurora => (Hull::Aurora, [-148.0, -166.0, 58.0], [186.0, -34.0, 152.0]),
-        Hull::Bastion => (Hull::Bastion, [-130.0, -250.0, -80.0], [410.0, -30.0, 90.0]),
+    match hull_of_team(team) {
+        Hull::Aurora => {
+            let l = hull_data(Hull::Aurora).to_local(pos);
+            let in_yz = (AURORA_HANGAR_Y.0 as f32..=AURORA_HANGAR_Y.1 as f32 + 1.0).contains(&l.y)
+                && (AURORA_HANGAR_Z.0 as f32 - 1.0..=AURORA_HANGAR_Z.1 as f32 + 1.0).contains(&l.z);
+            in_yz
+                && AURORA_HANGAR_BAYS_X
+                    .iter()
+                    .any(|&(xa, xb)| (xa as f32 - 1.0..=xb as f32 + 1.0).contains(&l.x))
+        }
+        Hull::Bastion => {
+            let l = hull_data(Hull::Bastion).to_local(pos).to_array();
+            let (lo, hi) = ([-130.0, -250.0, -80.0], [410.0, -30.0, 90.0]);
+            (0..3).all(|i| (lo[i]..=hi[i]).contains(&l[i]))
+        }
+    }
+}
+
+/// True inside `team`'s torpedo resupply zone. For Aurora, the two lateral bays form two disjoint
+/// zones (Bay 01 `x >= -590` and Bay 02 `x <= -670`), strictly excluding the 80 m solid divider.
+pub fn is_in_team_resupply_zone(team: u8, pos: Vec3, range: f32) -> bool {
+    match hull_of_team(team) {
+        Hull::Aurora => {
+            let local_x = hull_data(Hull::Aurora).to_local(pos).x;
+            let (b0_min, _) = AURORA_HANGAR_BAYS_X[0];
+            let (_, b1_max) = AURORA_HANGAR_BAYS_X[1];
+            if local_x >= b0_min as f32 {
+                is_in_team_hangar_zone(team, pos) || pos.distance(human_spawn(0)) <= range
+            } else if local_x <= b1_max as f32 {
+                is_in_team_hangar_zone(team, pos) || pos.distance(human_spawn(1)) <= range
+            } else {
+                false
+            }
+        }
+        Hull::Bastion => pos.distance(bot_spawn(0)) <= range || is_in_team_hangar_zone(team, pos),
+    }
+}
+
+/// Safe interior docking slabs in hull-local coordinates (metres).
+const AURORA_SLABS_X: [(f32, f32); 2] = [(-560.0, -370.0), (-890.0, -700.0)];
+const AURORA_SLAB_Y: (f32, f32) = (-270.0, -180.0);
+const BASTION_SLAB_X: (f32, f32) = (55.0, 225.0);
+const BASTION_SLAB_Y: (f32, f32) = (-140.0, -65.0);
+/// Vertical offset above hangar floor top (`DEFAULT_SHIP_RADIUS + 0.25 m`).
+pub const PAD_HEIGHT_ABOVE_FLOOR: f32 = 4.25;
+/// Single-layer pad slot layout per team: 8 columns × 2 rows per Aurora bay (32 slots),
+/// 8 columns × 3 rows on Bastion (24 slots), all spaced ≥ 20 m apart.
+const AURORA_PAD_COLS: u32 = 8;
+const AURORA_PAD_ROWS_Y: [f32; 2] = [-250.0, -220.0];
+const BASTION_PAD_COLS: u32 = 8;
+const BASTION_PAD_ROWS_Y: [f32; 3] = [-125.0, -100.0, -75.0];
+
+fn bastion_floor_and_ceil_z() -> (f32, f32) {
+    let bay = bastion_bay_cut();
+    (quantise(bay[2]) as f32, quantise(bay[5]) as f32)
+}
+
+/// True when `pos` (server axes) lies inside `team`'s safe interior hangar docking slab
+/// (hull-local X/Y inside the bay slab, Z between floor top and ceiling).
+pub fn is_in_interior_footprint(team: u8, pos: Vec3) -> bool {
+    match hull_of_team(team) {
+        Hull::Aurora => {
+            let l = hull_data(Hull::Aurora).to_local(pos);
+            let in_yz = (AURORA_SLAB_Y.0..=AURORA_SLAB_Y.1).contains(&l.y)
+                && (AURORA_HANGAR_Z.0 as f32..=AURORA_HANGAR_Z.1 as f32).contains(&l.z);
+            in_yz
+                && AURORA_SLABS_X
+                    .iter()
+                    .any(|&(xa, xb)| (xa..=xb).contains(&l.x))
+        }
+        Hull::Bastion => {
+            let l = hull_data(Hull::Bastion).to_local(pos);
+            let (floor_z, ceil_z) = bastion_floor_and_ceil_z();
+            (BASTION_SLAB_X.0..=BASTION_SLAB_X.1).contains(&l.x)
+                && (BASTION_SLAB_Y.0..=BASTION_SLAB_Y.1).contains(&l.y)
+                && (floor_z..=ceil_z).contains(&l.z)
+        }
+    }
+}
+
+fn aurora_pad_in_bay(bay_idx: usize, slot: u32) -> Vec3 {
+    let (xa, xb) = AURORA_SLABS_X[bay_idx & 1];
+    let col = slot % AURORA_PAD_COLS;
+    let row = (slot / AURORA_PAD_COLS) as usize % AURORA_PAD_ROWS_Y.len();
+    let step_x = (xb - xa - 40.0) / (AURORA_PAD_COLS - 1) as f32;
+    let x = xa + 20.0 + col as f32 * step_x;
+    let y = AURORA_PAD_ROWS_Y[row];
+    let z = AURORA_HANGAR_Z.0 as f32 + PAD_HEIGHT_ABOVE_FLOOR;
+    aurora_to_server([x, y, z])
+}
+
+/// Deterministic landing pad in server axes for `(team, pid)` on `team`'s carrier hangar floor.
+pub fn landed_pad(team: u8, pid: u32) -> Vec3 {
+    match hull_of_team(team) {
+        Hull::Aurora => {
+            let bay = (pid as usize) & 1;
+            aurora_pad_in_bay(bay, pid >> 1)
+        }
+        Hull::Bastion => {
+            let col = pid % BASTION_PAD_COLS;
+            let row = (pid / BASTION_PAD_COLS) as usize % BASTION_PAD_ROWS_Y.len();
+            let step_x =
+                (BASTION_SLAB_X.1 - BASTION_SLAB_X.0 - 30.0) / (BASTION_PAD_COLS - 1) as f32;
+            let x = BASTION_SLAB_X.0 + 15.0 + col as f32 * step_x;
+            let y = BASTION_PAD_ROWS_Y[row];
+            let (floor_z, _) = bastion_floor_and_ceil_z();
+            bastion_to_server([x, y, floor_z + PAD_HEIGHT_ABOVE_FLOOR])
+        }
+    }
+}
+
+/// Maximum distance (metres) outside an own carrier bay mouth from which a player may
+/// request an exterior docking approach.
+pub const EXTERIOR_DOCK_RANGE: f32 = 600.0;
+
+/// Exterior docking approach waypoints for a selected bay (server axes).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExteriorDockPlan {
+    pub bay_idx: usize,
+    pub mouth: Vec3,
+    pub above_pad: Vec3,
+    pub pad: Vec3,
+}
+
+fn legacy_asteroids() -> &'static [Obstacle] {
+    static ASTEROIDS: std::sync::OnceLock<Vec<Obstacle>> = std::sync::OnceLock::new();
+    ASTEROIDS.get_or_init(|| {
+        default_arena_obstacles()
+            .into_iter()
+            .filter(|o| !o.is_station && o.radius > ASTEROID_MIN_RADIUS)
+            .collect()
+    })
+}
+
+fn asteroids_block_sweep(from: Vec3, to: Vec3, ship_radius: f32) -> bool {
+    legacy_asteroids().iter().any(|o| {
+        crate::sphere_sweep_hit(from, to, Vec3::from(o.center), o.radius + ship_radius).is_some()
+    })
+}
+
+fn team_bay_mouths(team: u8) -> ([Option<(usize, Vec3)>; 2], Vec3) {
+    let launch = Vec3::from(launch_direction(team));
+    match hull_of_team(team) {
+        Hull::Aurora => {
+            let z = ((AURORA_HANGAR_Z.0 + AURORA_HANGAR_Z.1) * 0.5) as f32;
+            let y = AURORA_HANGAR_Y.0 as f32;
+            let m0 = aurora_to_server([
+                ((AURORA_HANGAR_BAYS_X[0].0 + AURORA_HANGAR_BAYS_X[0].1) * 0.5) as f32,
+                y,
+                z,
+            ]);
+            let m1 = aurora_to_server([
+                ((AURORA_HANGAR_BAYS_X[1].0 + AURORA_HANGAR_BAYS_X[1].1) * 0.5) as f32,
+                y,
+                z,
+            ]);
+            ([Some((0, m0)), Some((1, m1))], launch)
+        }
+        Hull::Bastion => {
+            let (floor_z, ceil_z) = bastion_floor_and_ceil_z();
+            let xm = (BASTION_SLAB_X.0 + BASTION_SLAB_X.1) * 0.5;
+            let m0 = bastion_to_server([xm, -250.0, (floor_z + ceil_z) * 0.5]);
+            ([Some((0, m0)), None], launch)
+        }
+    }
+}
+
+/// Computes an exterior docking approach plan for `(team, pid)` from `pos` if `pos` is within
+/// `EXTERIOR_DOCK_RANGE` of the nearest own bay mouth, on the mouth side (`(pos - mouth) · launch >= 0`),
+/// and the swept path `pos -> mouth` is clear of both carrier hulls and asteroid obstacles.
+pub fn exterior_dock_plan(team: u8, pid: u32, pos: Vec3) -> Option<ExteriorDockPlan> {
+    let (mouths, launch) = team_bay_mouths(team);
+    let (bay_idx, mouth) = mouths.into_iter().flatten().min_by(|a, b| {
+        pos.distance_squared(a.1)
+            .total_cmp(&pos.distance_squared(b.1))
+    })?;
+    if pos.distance(mouth) > EXTERIOR_DOCK_RANGE {
+        return None;
+    }
+    if (pos - mouth).dot(launch) < 0.0 {
+        return None;
+    }
+    if sweep_hulls(pos, mouth, crate::DEFAULT_SHIP_RADIUS).is_some() {
+        return None;
+    }
+    if asteroids_block_sweep(pos, mouth, crate::DEFAULT_SHIP_RADIUS) {
+        return None;
+    }
+    let hull = hull_of_team(team);
+    let pad = match hull {
+        Hull::Aurora => aurora_pad_in_bay(bay_idx, pid >> 1),
+        Hull::Bastion => landed_pad(team, pid),
     };
-    let l = hull_data(hull).to_local(pos).to_array();
-    (0..3).all(|i| (lo[i]..=hi[i]).contains(&l[i]))
+    let data = hull_data(hull);
+    let pad_local = data.to_local(pad);
+    let mouth_local = data.to_local(mouth);
+    let above_pad = data.to_server(Vec3::new(pad_local.x, pad_local.y, mouth_local.z));
+    Some(ExteriorDockPlan {
+        bay_idx,
+        mouth,
+        above_pad,
+        pad,
+    })
+}
+
+/// True when `team` may request docking from `pos`: either already inside the interior hangar
+/// footprint or eligible for an exterior approach to the nearest own bay mouth.
+pub fn can_request_dock(team: u8, pos: Vec3) -> bool {
+    is_in_interior_footprint(team, pos) || exterior_dock_plan(team, 0, pos).is_some()
+}
+
+/// Pad target for an in-bay landing approach: stays in the same Aurora bay the ship is currently
+/// inside so the autopilot never crosses the 80 m solid divider between Bay 01 and Bay 02.
+pub(crate) fn approach_pad(team: u8, pid: u32, pos: Vec3) -> Vec3 {
+    match hull_of_team(team) {
+        Hull::Aurora => {
+            let l = hull_data(Hull::Aurora).to_local(pos);
+            let bay = usize::from(l.x <= AURORA_HANGAR_BAYS_X[1].1 as f32);
+            aurora_pad_in_bay(bay, pid >> 1)
+        }
+        Hull::Bastion => landed_pad(team, pid),
+    }
 }
 
 /// True inside the enclosed Aurora hangar or Bastion starboard launch bay, including the doorway
@@ -884,44 +1125,194 @@ pub fn hull_of_team(team: u8) -> Hull {
     }
 }
 
-/// Height above the hull surface at which subsystems are anchored.
-const ANCHOR_LIFT: f32 = 3.0;
-/// Hull-local `(x, y)` deck columns of `[shield generator, turret, turret, core]`.
-const AURORA_COLUMNS: [(f32, f32); 4] =
-    [(-520.0, 5.0), (-230.0, 65.0), (-230.0, -65.0), (350.0, 5.0)];
-const BASTION_COLUMNS: [(f32, f32); 4] =
-    [(600.0, 7.0), (-420.0, 70.0), (-420.0, -70.0), (-100.0, 3.0)];
+/// Team owning `hull` (`1` Aurora, `2` Bastion).
+pub fn team_of_hull(hull: Hull) -> u8 {
+    match hull {
+        Hull::Aurora => crate::TEAM_AURORA,
+        Hull::Bastion => crate::TEAM_BASTION,
+    }
+}
 
-/// Subsystem anchor: server position just above the topmost deck surface of a hull column,
-/// plus the outward (server `+Y`, hull-local up) direction an attacker approaches along.
-pub fn subsystem_anchors(hull: Hull) -> [(Vec3, Vec3); 4] {
+/// Height above/below the hull surface at which subsystems are anchored.
+const ANCHOR_LIFT: f32 = 3.0;
+/// Hull-local `(x, side_sign, z)` flank anchors of `[shield_gen x2]`, one port (`-1`) and one
+/// starboard (`+1`), mid-ship and clear of lateral hangar mouths, flank recesses, and sponsons.
+const AURORA_SHIELD_FLANKS: [(f32, f32, f32); 2] = [(215.0, 1.0, -18.0), (215.0, -1.0, -18.0)];
+const BASTION_SHIELD_FLANKS: [(f32, f32, f32); 2] = [(-280.0, 1.0, 15.0), (-280.0, -1.0, 15.0)];
+/// Hull-local `(x, y)` deck columns of `[dorsal_turret x4]`.
+const AURORA_DECK_COLUMNS: [(f32, f32); 4] = [
+    (-230.0, 65.0),
+    (-230.0, -65.0),
+    (650.0, 65.0),
+    (650.0, -65.0),
+];
+const BASTION_DECK_COLUMNS: [(f32, f32); 4] = [
+    (-420.0, 70.0),
+    (-420.0, -70.0),
+    (280.0, 70.0),
+    (280.0, -70.0),
+];
+/// Total static subsystem anchors per carrier (`OUTER_ANCHOR_COUNT` outer + 1 internal core).
+pub const SUBSYSTEM_ANCHOR_COUNT: usize = 19;
+/// Outer static subsystem anchors per carrier (everything except the internal core).
+pub const OUTER_ANCHOR_COUNT: usize = 18;
+/// Index ranges inside [`subsystem_anchors`].
+pub const ANCHOR_SHIELDS: std::ops::Range<usize> = 0..2;
+pub const ANCHOR_DECK_TURRETS: std::ops::Range<usize> = 2..6;
+pub const ANCHOR_VENTRAL_TURRETS: std::ops::Range<usize> = 6..8;
+pub const ANCHOR_FLANK_TURRETS: std::ops::Range<usize> = 8..12;
+pub const ANCHOR_STERN_TURRETS: std::ops::Range<usize> = 12..14;
+pub const ANCHOR_TURRETS: std::ops::Range<usize> = 2..14;
+pub const ANCHOR_ENGINES: std::ops::Range<usize> = 14..18;
+pub const ANCHOR_CORE: usize = 18;
+
+/// Hull-local `(x, y)` ventral keel columns of `[ventral_turret x2]`, avoiding lateral hangar bays.
+const AURORA_VENTRAL_COLUMNS: [(f32, f32); 2] = [(500.0, 0.0), (-250.0, 0.0)];
+const BASTION_VENTRAL_COLUMNS: [(f32, f32); 2] = [(400.0, 0.0), (-450.0, 0.0)];
+/// Hull-local `(x, side, z)` flank turret probes (`side = +1` starboard / `-1` port),
+/// fore and aft of the mid-ship shield generators and clear of hangar bays, recesses, and sponsons.
+const AURORA_FLANK_TURRETS: [(f32, f32, f32); 4] = [
+    (520.0, 1.0, -18.0),
+    (520.0, -1.0, -18.0),
+    (-100.0, 1.0, -18.0),
+    (-100.0, -1.0, -18.0),
+];
+const BASTION_FLANK_TURRETS: [(f32, f32, f32); 4] = [
+    (580.0, 1.0, -10.0),
+    (580.0, -1.0, -10.0),
+    (-620.0, 1.0, 15.0),
+    (-620.0, -1.0, 15.0),
+];
+/// Hull-local `[x, y, z]` anchors of the 2 stern turrets (`3 m` aft of the stern transom,
+/// offset vertically from the engine cluster so they neither occlude engines nor overlap engine spheres).
+const AURORA_STERN_TURRETS: [[f32; 3]; 2] = [[-1383.0, -115.0, -90.0], [-1383.0, 115.0, -90.0]];
+const BASTION_STERN_TURRETS: [[f32; 3]; 2] = [[-1383.0, -60.0, 140.0], [-1383.0, 60.0, 140.0]];
+/// Hull-local `[x, y, z]` anchors of the 4 rear engine targets (`3 m` aft of stern / nacelles).
+const AURORA_ENGINE_ANCHORS: [[f32; 3]; 4] = [
+    [-1383.0, -170.0, 0.0],
+    [-1383.0, -60.0, 0.0],
+    [-1383.0, 60.0, 0.0],
+    [-1383.0, 170.0, 0.0],
+];
+const BASTION_ENGINE_ANCHORS: [[f32; 3]; 4] = [
+    [-1463.0, -70.0, 62.0],
+    [-1463.0, 70.0, 62.0],
+    [-1463.0, -70.0, -18.0],
+    [-1463.0, 70.0, -18.0],
+];
+
+/// Carrier origin in server coordinates (`local [0, 0, 0]`).
+pub fn carrier_origin(hull: Hull) -> Vec3 {
+    hull_data(hull).to_server(Vec3::ZERO)
+}
+
+/// Subsystem anchors in order: `[shield_gen x2, dorsal_turret x4, ventral_turret x2, flank_turret x4,
+/// stern_turret x2, engine x4, internal_core]` (19 total; 18 outer + 1 core).
+/// Shield generators and flank turrets sit `ANCHOR_LIFT` outboard of the port/starboard hull flanks
+/// with horizontal outward local `±Y`; dorsal turrets sit `ANCHOR_LIFT` above the topmost deck
+/// surface with outward `+Z` (server `+Y`); ventral turrets sit `ANCHOR_LIFT` below the keel with
+/// outward `-Z` (server `-Y`); stern turrets and rear engines sit aft of the stern/nacelles with
+/// outward local `-X`; internal core sits at local `[0, 0, 0]`.
+pub fn subsystem_anchors(hull: Hull) -> [(Vec3, Vec3); SUBSYSTEM_ANCHOR_COUNT] {
     let data = hull_data(hull);
-    let columns = if hull == Hull::Aurora {
-        AURORA_COLUMNS
-    } else {
-        BASTION_COLUMNS
-    };
+    let (shield_flanks, deck_columns, ventral_columns, flank_turrets, stern_locals, engine_locals) =
+        if hull == Hull::Aurora {
+            (
+                AURORA_SHIELD_FLANKS,
+                AURORA_DECK_COLUMNS,
+                AURORA_VENTRAL_COLUMNS,
+                AURORA_FLANK_TURRETS,
+                AURORA_STERN_TURRETS,
+                AURORA_ENGINE_ANCHORS,
+            )
+        } else {
+            (
+                BASTION_SHIELD_FLANKS,
+                BASTION_DECK_COLUMNS,
+                BASTION_VENTRAL_COLUMNS,
+                BASTION_FLANK_TURRETS,
+                BASTION_STERN_TURRETS,
+                BASTION_ENGINE_ANCHORS,
+            )
+        };
     let up = data.dir_to_server(Vec3::Z);
-    columns.map(|(x, y)| {
+    let down = data.dir_to_server(-Vec3::Z);
+    let aft = data.dir_to_server(-Vec3::X);
+    let flank_anchor = |(x, side, z): (f32, f32, f32)| {
+        let (outer, inner) = (3000.0 * side, 0.0);
+        let from = data.to_server(Vec3::new(x, outer, z));
+        let to = data.to_server(Vec3::new(x, inner, z));
+        let surface = raycast_hulls(from.to_array(), to.to_array())
+            .map_or(0.0, |c| outer + (inner - outer) * c.t);
+        let normal = data.dir_to_server(Vec3::new(0.0, side, 0.0));
+        (
+            data.to_server(Vec3::new(x, surface + side * ANCHOR_LIFT, z)),
+            normal,
+        )
+    };
+    let shields = shield_flanks.map(flank_anchor);
+    let deck = deck_columns.map(|(x, y)| {
         let (top, bottom) = (3000.0, -3000.0);
         let from = data.to_server(Vec3::new(x, y, top));
         let to = data.to_server(Vec3::new(x, y, bottom));
         let surface = raycast_hulls(from.to_array(), to.to_array())
             .map_or(0.0, |c| top + (bottom - top) * c.t);
         (data.to_server(Vec3::new(x, y, surface + ANCHOR_LIFT)), up)
-    })
+    });
+    let ventral = ventral_columns.map(|(x, y)| {
+        let (bottom, top) = (-3000.0, 3000.0);
+        let from = data.to_server(Vec3::new(x, y, bottom));
+        let to = data.to_server(Vec3::new(x, y, top));
+        let surface = raycast_hulls(from.to_array(), to.to_array())
+            .map_or(0.0, |c| bottom + (top - bottom) * c.t);
+        (data.to_server(Vec3::new(x, y, surface - ANCHOR_LIFT)), down)
+    });
+    let flanks = flank_turrets.map(flank_anchor);
+    let stern = stern_locals.map(|local| (data.to_server(Vec3::from(local)), aft));
+    let engines = engine_locals.map(|local| (data.to_server(Vec3::from(local)), aft));
+    let core = (data.to_server(Vec3::ZERO), up);
+    [
+        shields[0], shields[1], deck[0], deck[1], deck[2], deck[3], ventral[0], ventral[1],
+        flanks[0], flanks[1], flanks[2], flanks[3], stern[0], stern[1], engines[0], engines[1],
+        engines[2], engines[3], core,
+    ]
 }
 
-/// Local `+X` of Aurora, out of its open hangar doorway (server `-Z`).
+/// Outward mount normal (server axes) of the nearest outer subsystem anchor across both hulls
+/// within 10 m of `pos` (excludes the internal core).
+pub fn outer_mount_normal(pos: Vec3) -> Option<Vec3> {
+    const MAX_DIST_SQ: f32 = 10.0 * 10.0;
+    let mut best: Option<(f32, Vec3)> = None;
+    for hull in [Hull::Aurora, Hull::Bastion] {
+        for &(anchor_pos, normal) in &subsystem_anchors(hull)[..OUTER_ANCHOR_COUNT] {
+            let d2 = pos.distance_squared(anchor_pos);
+            if d2 <= MAX_DIST_SQ && best.is_none_or(|(b, _)| d2 < b) {
+                best = Some((d2, normal));
+            }
+        }
+    }
+    best.map(|(_, n)| n)
+}
+
+/// Local `-Y` of Aurora, out of its lateral hangar mouths (server `-X`).
 pub fn aurora_launch_direction() -> [f32; 3] {
-    [0.0, 0.0, -1.0]
+    [-1.0, 0.0, 0.0]
+}
+
+/// Safe open-space Aurora bomber rearm point for `slot`: interleaved across Bay 01 (`slot & 1 == 0`)
+/// and Bay 02 (`slot & 1 == 1`), outside the mouth (`y = -360`, past `aurora_hangar_clear_x`) and
+/// within `RESUPPLY_RANGE` (180 m) of that bay's anchor.
+pub fn aurora_rearm_point(slot: u32) -> [f32; 3] {
+    let (xa, xb) = AURORA_HANGAR_BAYS_X[(slot & 1) as usize];
+    let x_center = ((xa + xb) * 0.5) as f32;
+    aurora_to_server([x_center, -360.0, -19.0]).to_array()
 }
 
 /// Safe open-space bomber rearm point for `team`: within `RESUPPLY_RANGE` (180 m) of spawn and
 /// outside the enclosed carrier hull walls so bombers can rearm without hull collisions.
 pub fn carrier_rearm_point(team: u8) -> [f32; 3] {
     if team == 1 {
-        aurora_to_server([-30.0, -135.0, 220.0]).to_array()
+        aurora_rearm_point(0)
     } else {
         let s = bot_spawn(0);
         let d = Vec3::from(launch_direction(team));
@@ -942,12 +1333,15 @@ impl crate::SpaceConfig {
     pub fn carriers() -> Self {
         Self {
             obstacles: carriers_obstacles(),
-            arena_radius: 6000.0,
+            arena_radius: 8000.0,
             carriers_spawns: true,
             max_speed: 130.0,
             boost_multiplier: 205.0 / 130.0,
             shield_regen_delay: 8.5,
             shield_regen_per_sec: 14.0,
+            // Fighters soak ~1.8x more fire so a few hits do not end a sortie.
+            shield_damage_mult: 0.5,
+            hull_damage_mult: 0.6,
             laser_range: 800.0,
             missile_speed: 320.0,
             missile_lock_range: 700.0,
@@ -1015,8 +1409,8 @@ mod tests {
     #[test]
     fn welcome_identity_is_stable_and_non_zero() {
         // Pinned from the built constant and cross-checked with an independent FNV-1a 64.
-        assert_eq!(CARRIERS_MAP_HASH, fnv1a64(b"popgun-space/carriers/v4"));
-        assert_eq!(CARRIERS_MAP_HASH, 0xcbdf_15d9_48f4_d94a);
+        assert_eq!(CARRIERS_MAP_HASH, fnv1a64(b"popgun-space/carriers/v7"));
+        assert_eq!(CARRIERS_MAP_HASH, 0xcbdf_14d9_48f4_d797);
         assert_ne!(CARRIERS_MAP_HASH, 0);
         assert!(is_carriers_map("carriers", CARRIERS_MAP_HASH));
         assert!(!is_carriers_map("carriers", 0));
@@ -1058,11 +1452,13 @@ mod tests {
         for n in 0..256 {
             let p = human_spawn(n);
             let l = hull_data(Hull::Aurora).to_local(p);
+            let (xa, xb) = AURORA_HANGAR_BAYS_X[(n & 1) as usize];
             assert!(
-                (-150.0..=-6.0).contains(&l.x) && (-136.0..=-65.0).contains(&l.y),
+                (xa as f32 + 10.0..=xb as f32 - 10.0).contains(&l.x)
+                    && (-270.0..=-180.0).contains(&l.y),
                 "{n} {l}"
             );
-            assert!((100.0..=130.0).contains(&l.z), "{n} {l}");
+            assert!((-40.0..=2.0).contains(&l.z), "{n} {l}");
             assert!(
                 separate_from_hulls(p, 10.0) == p,
                 "human {n} inside a hull box"
@@ -1084,8 +1480,9 @@ mod tests {
         }
         // Bastion first launch slot per contract: local (140, -175, -15).
         assert!(bot_spawn(0).distance(bastion_to_server([140.0, -175.0, -15.0])) < 0.05);
-        // Hangar slot 0: Aurora local (-90, -135, 100).
-        assert!(human_spawn(0).distance(aurora_to_server([-90.0, -135.0, 100.0])) < 0.01);
+        // Aurora interleaved slots 0 (Bay 01) and 1 (Bay 02).
+        assert!(human_spawn(0).distance(aurora_to_server([-465.0, -244.0, -27.0])) < 0.01);
+        assert!(human_spawn(1).distance(aurora_to_server([-795.0, -244.0, -27.0])) < 0.01);
     }
 
     #[test]
@@ -1237,71 +1634,109 @@ mod tests {
     }
 
     #[test]
-    fn hangar_floor_roof_walls_block_but_the_exit_is_open() {
+    fn hangar_floor_roof_walls_and_divider_block_but_both_exits_are_open() {
         let a = Hull::Aurora;
-        let cases = [
-            (
-                at(a, 0.0, -100.0, 300.0),
-                at(a, 0.0, -100.0, 140.0),
-                Vec3::Z,
-            ),
-            (
-                at(a, 0.0, -100.0, -300.0),
-                at(a, 0.0, -100.0, 40.0),
-                -Vec3::Z,
-            ),
-            (
-                at(a, 0.0, -400.0, 100.0),
-                at(a, 0.0, -100.0, 100.0),
-                -Vec3::Y,
-            ),
-            (at(a, 0.0, 300.0, 100.0), at(a, 0.0, -100.0, 100.0), Vec3::Y),
-            (
-                at(a, -400.0, -100.0, 100.0),
-                at(a, -100.0, -100.0, 100.0),
-                -Vec3::X,
-            ),
-        ];
-        for (from, to, want) in cases {
-            let hit = sweep_hulls(from, to, R).expect("wall hit");
-            assert!(local_normal(a, &hit).distance(want) < 1e-4, "{want}");
+        for bay_x in [-465.0, -795.0] {
+            let inside = at(a, bay_x, -220.0, -19.0);
+            let cases = [
+                (inside, at(a, bay_x, -220.0, 200.0), -Vec3::Z),
+                (inside, at(a, bay_x, -220.0, -200.0), Vec3::Z),
+                (
+                    at(a, bay_x, -100.0, 300.0),
+                    at(a, bay_x, -100.0, 0.0),
+                    Vec3::Z,
+                ),
+                (at(a, bay_x, -220.0, -300.0), inside, -Vec3::Z),
+                (inside, at(a, bay_x, -100.0, -19.0), -Vec3::Y),
+                (inside, at(a, bay_x + 200.0, -220.0, -19.0), -Vec3::X),
+                (inside, at(a, bay_x - 200.0, -220.0, -19.0), Vec3::X),
+            ];
+            for (from, to, want) in cases {
+                let hit = sweep_hulls(from, to, R).expect("wall hit");
+                assert!(
+                    local_normal(a, &hit).distance(want) < 1e-4,
+                    "{bay_x} {want}"
+                );
+            }
+            // Lateral exit toward -Y is completely open past y = -350.
+            assert!(
+                sweep_hulls(inside, at(a, bay_x, -600.0, -19.0), R).is_none(),
+                "bay {bay_x} exit blocked"
+            );
         }
-        // Even a sideways pass over the roof from the inside is rejected, the exit is only +X.
-        assert!(sweep_hulls(at(a, -30.0, -100.0, 100.0), at(a, 600.0, -100.0, 100.0), R).is_none());
+        // Solid 80 m divider between Bay 01 (-590) and Bay 02 (-670) blocks flights between bays
+        // and from outside the flank.
+        let across = sweep_hulls(
+            at(a, -465.0, -220.0, -19.0),
+            at(a, -795.0, -220.0, -19.0),
+            R,
+        )
+        .expect("divider blocks bay-to-bay");
+        assert!(local_normal(a, &across).distance(Vec3::X) < 1e-4);
+        let divider_flank = sweep_hulls(
+            at(a, -630.0, -400.0, -19.0),
+            at(a, -630.0, -200.0, -19.0),
+            R,
+        )
+        .expect("divider flank is solid");
+        assert!(local_normal(a, &divider_flank).distance(-Vec3::Y) < 1e-4);
+        // Old dorsal deck hangar box is removed: space above deck is open and deck is sealed.
+        for (x, y, z) in [
+            (0.0, -100.0, 100.0),
+            (-145.0, -100.0, 100.0),
+            (0.0, -160.0, 100.0),
+            (0.0, -40.0, 100.0),
+            (0.0, -100.0, 147.0),
+        ] {
+            let p = at(a, x, y, z);
+            assert!(
+                sweep_hulls(p, p, R).is_none(),
+                "old dorsal hangar box still present at ({x},{y},{z})"
+            );
+        }
+        let deck = sweep_hulls(at(a, 0.0, -100.0, 150.0), at(a, 0.0, -100.0, 20.0), R)
+            .expect("dorsal deck sealed");
+        assert!(local_normal(a, &deck).distance(Vec3::Z) < 1e-4);
     }
 
     #[test]
-    fn every_human_spawn_exits_forward_with_camera_margin() {
+    fn every_human_spawn_exits_laterally_with_camera_margin() {
         let margin = 6.0;
+        let clear_x = aurora_hangar_clear_x();
+        assert_eq!(aurora_launch_direction(), [-1.0, 0.0, 0.0]);
+        assert!((clear_x - aurora_to_server([0.0, -350.0, 0.0]).x).abs() < 1e-4);
         for n in 0..256 {
             let start = hull_data(Hull::Aurora).to_local(human_spawn(n));
-            let end = Vec3::new(1400.0, start.y, start.z);
+            let end = Vec3::new(start.x, -1400.0, start.z);
             let hit = sweep_hulls(
                 hull_data(Hull::Aurora).to_server(start),
                 hull_data(Hull::Aurora).to_server(end),
                 R + margin,
             );
             assert!(hit.is_none(), "spawn {n} blocked: {hit:?}");
+            // Past y = -350 in server -X is strictly below aurora_hangar_clear_x().
+            let past_mouth = hull_data(Hull::Aurora).to_server(Vec3::new(start.x, -360.0, start.z));
+            assert!(past_mouth.x < clear_x, "spawn {n} clear_x");
         }
     }
 
     #[test]
     fn fast_ships_cannot_tunnel_thin_walls() {
         let a = Hull::Aurora;
-        let hit = sweep_hulls(at(a, -300.0, -100.0, 100.0), at(a, 300.0, -100.0, 100.0), R);
+        let hit = sweep_hulls(at(a, -465.0, -400.0, -19.0), at(a, -465.0, 100.0, -19.0), R);
         assert!(hit.is_some());
         let side = sweep_hulls(
-            at(a, 0.0, -170.0 - 200.0, 100.0),
-            at(a, 0.0, -30.0, 100.0),
+            at(a, -465.0, -220.0, -19.0),
+            at(a, -795.0, -220.0, -19.0),
             R,
         );
-        assert!(local_normal(a, &side.expect("side wall")).distance(-Vec3::Y) < 1e-4);
+        assert!(local_normal(a, &side.expect("divider wall")).distance(Vec3::X) < 1e-4);
     }
 
     #[test]
     fn separation_ejects_from_inside_and_is_stable_outside() {
         let a = Hull::Aurora;
-        for inside in [at(a, 0.0, -100.0, 147.0), at(a, -800.0, -150.0, 80.0)] {
+        for inside in [at(a, -630.0, -220.0, -19.0), at(a, -800.0, -150.0, 80.0)] {
             let out = separate_from_hulls(inside, R);
             assert!(sweep_hulls(out, out, R).is_none(), "{inside}");
             assert_eq!(separate_from_hulls(out, R), out);
@@ -1379,21 +1814,29 @@ mod tests {
     #[test]
     fn hangar_zone_covers_inner_surfaces_but_not_the_outer_hull() {
         let a = Hull::Aurora;
-        let inside = at(a, 0.0, -100.0, 100.0);
-        for to in [
-            at(a, -400.0, -100.0, 100.0),
-            at(a, 0.0, -400.0, 100.0),
-            at(a, 0.0, 100.0, 100.0),
-            at(a, 0.0, -100.0, 400.0),
-            at(a, 0.0, -100.0, -100.0),
-        ] {
-            let hit = raycast_hulls(inside.to_array(), to.to_array()).expect("hangar surface");
-            assert_eq!(hit.hull, a);
-            let at_hit = inside + (to - inside) * hit.t;
-            assert!(is_in_hangar_zone(at_hit.to_array()), "{at_hit}");
+        for bay_x in [-465.0, -795.0] {
+            let inside = at(a, bay_x, -220.0, -19.0);
+            for to in [
+                at(a, bay_x - 200.0, -220.0, -19.0),
+                at(a, bay_x + 200.0, -220.0, -19.0),
+                at(a, bay_x, 0.0, -19.0),
+                at(a, bay_x, -220.0, 200.0),
+                at(a, bay_x, -220.0, -200.0),
+            ] {
+                let hit = raycast_hulls(inside.to_array(), to.to_array()).expect("hangar surface");
+                assert_eq!(hit.hull, a);
+                let at_hit = inside + (to - inside) * hit.t;
+                assert!(is_in_hangar_zone(at_hit.to_array()), "{bay_x} {at_hit}");
+            }
         }
+        // Solid 80 m divider between the two bays is outside the hangar zone.
+        assert!(!is_in_hangar_zone(at(a, -630.0, -220.0, -19.0).to_array()));
+        assert!(!is_in_hangar_zone(at(a, -630.0, -300.0, -19.0).to_array()));
         for (hull, from, to) in [
             (a, [300.0, 0.0, 300.0], [300.0, 0.0, -100.0]),
+            (a, [-465.0, -100.0, 300.0], [-465.0, -100.0, -100.0]),
+            (a, [-795.0, -100.0, 300.0], [-795.0, -100.0, -100.0]),
+            (a, [-630.0, -400.0, -19.0], [-630.0, -100.0, -19.0]),
             (a, [1500.0, 0.0, -20.0], [0.0, 0.0, -20.0]),
             (a, [-1500.0, 0.0, -20.0], [0.0, 0.0, -20.0]),
             (Hull::Bastion, [0.0, 0.0, 400.0], [0.0, 0.0, -100.0]),
@@ -1415,23 +1858,306 @@ mod tests {
     }
 
     #[test]
-    fn zero_radius_ray_keeps_exact_normals_on_thin_hangar_slabs() {
+    fn zero_radius_ray_keeps_exact_normals_on_hangar_bay_surfaces() {
         let a = Hull::Aurora;
-        let from = at(a, 0.0, -100.0, 100.0);
-        // Local normals of the 6 m outboard wall (y = -158), inboard wall, rear wall, floor and roof.
-        for (to, expected) in [
-            ((0.0, -300.0, 100.0), Vec3::Y),
-            ((0.0, 0.0, 100.0), -Vec3::Y),
-            ((-300.0, -100.0, 100.0), Vec3::X),
-            ((0.0, -100.0, 0.0), Vec3::Z),
-            ((0.0, -100.0, 300.0), -Vec3::Z),
-        ] {
-            let to = at(a, to.0, to.1, to.2);
-            let hit = raycast_hulls(from.to_array(), to.to_array()).expect("slab");
-            assert!(
-                local_normal(a, &hit).distance(expected) < 1e-4,
-                "{expected}"
+        for bay_x in [-465.0, -795.0] {
+            let from = at(a, bay_x, -220.0, -19.0);
+            // Local normals of the aft wall, fore wall, rear wall (y = -170), floor (z = -50), roof (z = 12).
+            for (to, expected) in [
+                ((bay_x - 200.0, -220.0, -19.0), Vec3::X),
+                ((bay_x + 200.0, -220.0, -19.0), -Vec3::X),
+                ((bay_x, 0.0, -19.0), -Vec3::Y),
+                ((bay_x, -220.0, -200.0), Vec3::Z),
+                ((bay_x, -220.0, 200.0), -Vec3::Z),
+            ] {
+                let to = at(a, to.0, to.1, to.2);
+                let hit = raycast_hulls(from.to_array(), to.to_array()).expect("bay surface");
+                assert!(
+                    local_normal(a, &hit).distance(expected) < 1e-4,
+                    "{bay_x} {expected}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn aurora_rearm_points_are_clear_outside_mouths_and_within_180m_of_anchors() {
+        assert_eq!(carrier_rearm_point(1), aurora_rearm_point(0));
+        let clear_x = aurora_hangar_clear_x();
+        for slot in [0u32, 1, 2, 3] {
+            let rearm = aurora_rearm_point(slot);
+            let anchor = human_spawn(slot & 1);
+            assert!(rearm[0] < clear_x, "slot {slot} not past clear_x");
+            assert_eq!(
+                hull_penetration(rearm, 30.0),
+                0.0,
+                "slot {slot} rearm penetrates hull at probe radius"
             );
+            assert!(
+                Vec3::from(rearm).distance(anchor) < 180.0,
+                "slot {slot} rearm beyond 180 m of anchor"
+            );
+            assert!(is_in_team_resupply_zone(1, Vec3::from(rearm), 180.0));
+        }
+        assert_ne!(aurora_rearm_point(0), aurora_rearm_point(1));
+        // Divider midpoint outside mouth must not be in the resupply zone.
+        let divider_outside = aurora_to_server([-630.0, -360.0, -19.0]);
+        assert!(!is_in_team_resupply_zone(1, divider_outside, 180.0));
+    }
+
+    #[test]
+    fn landed_pads_rest_on_floor_clear_of_hull_and_launch_cleanly() {
+        for (team, count) in [(1u8, 32u32), (2u8, 24u32)] {
+            let hull = hull_of_team(team);
+            let data = hull_data(hull);
+            let launch_dir = Vec3::from(launch_direction(team));
+            let expected_floor_z = match hull {
+                Hull::Aurora => AURORA_HANGAR_Z.0 as f32,
+                Hull::Bastion => bastion_floor_and_ceil_z().0,
+            };
+            let pads: Vec<Vec3> = (0..count).map(|pid| landed_pad(team, pid)).collect();
+            for (pid, &pad) in pads.iter().enumerate() {
+                assert!(
+                    is_in_interior_footprint(team, pad),
+                    "team {team} pad {pid} outside interior footprint"
+                );
+                assert_eq!(
+                    hull_penetration(pad.to_array(), R),
+                    0.0,
+                    "team {team} pad {pid} penetrates hull"
+                );
+                // Raycast straight down (-Y in server axes = -Z in local axes) hits floor at expected height.
+                let down_end = pad - Vec3::Y * 40.0;
+                let floor_hit = raycast_hulls(pad.to_array(), down_end.to_array())
+                    .unwrap_or_else(|| panic!("team {team} pad {pid} has no floor below"));
+                assert_eq!(floor_hit.hull, hull);
+                let hit_pos = pad.lerp(down_end, floor_hit.t);
+                let local_hit_z = data.to_local(hit_pos).z;
+                assert!(
+                    (local_hit_z - expected_floor_z).abs() < 0.1,
+                    "team {team} pad {pid} floor z {local_hit_z} != {expected_floor_z}"
+                );
+                // Launch path out of the bay is completely clear of the hull.
+                let launch_end = pad + launch_dir * 400.0;
+                assert!(
+                    sweep_hulls(pad, launch_end, R).is_none(),
+                    "team {team} pad {pid} launch path blocked"
+                );
+            }
+            // All distinct slots on the same team are spread >= 2*R + 4 m apart.
+            for i in 0..pads.len() {
+                for j in (i + 1)..pads.len() {
+                    let dist = pads[i].distance(pads[j]);
+                    assert!(
+                        dist >= 2.0 * R + 4.0,
+                        "team {team} pads {i} and {j} too close: {dist}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn subsystem_anchors_place_19_targets_with_all_turret_banks_and_clear_rays() {
+        const TURRET_PIVOT_LIFT: f32 = 7.0;
+        for hull in [Hull::Aurora, Hull::Bastion] {
+            let anchors = subsystem_anchors(hull);
+            let origin = carrier_origin(hull);
+            let data = hull_data(hull);
+            let starboard = data.dir_to_server(Vec3::Y);
+            let aft = data.dir_to_server(-Vec3::X);
+            assert_eq!(anchors.len(), SUBSYSTEM_ANCHOR_COUNT);
+
+            // Every outer anchor: outward ray from anchor AND from pivot (+7 m) clear >= 300 m,
+            // outside hangar zones, pairwise > 20 m apart, and outer_mount_normal round-trips.
+            let outer = &anchors[..OUTER_ANCHOR_COUNT];
+            for (i, &(pos, normal)) in outer.iter().enumerate() {
+                assert!(
+                    !is_in_hangar_zone(pos.to_array()),
+                    "{hull:?} outer anchor {i} inside hangar zone"
+                );
+                assert!(
+                    raycast_hulls(pos.to_array(), (pos + normal * 300.0).to_array()).is_none(),
+                    "{hull:?} outer anchor {i} outward ray blocked"
+                );
+                let pivot = pos + normal * TURRET_PIVOT_LIFT;
+                assert!(
+                    raycast_hulls(pivot.to_array(), (pivot + normal * 300.0).to_array()).is_none(),
+                    "{hull:?} outer anchor {i} pivot outward ray blocked"
+                );
+                let found = outer_mount_normal(pos)
+                    .unwrap_or_else(|| panic!("{hull:?} outer_mount_normal missed anchor {i}"));
+                assert!(
+                    found.distance(normal) < 1e-4,
+                    "{hull:?} outer_mount_normal[{i}]={found} expected {normal}"
+                );
+                for (j, &(other_pos, _)) in outer.iter().enumerate().skip(i + 1) {
+                    let sep = pos.distance(other_pos);
+                    assert!(
+                        sep > 20.0,
+                        "{hull:?} outer anchors {i} and {j} too close ({sep:.1} m)"
+                    );
+                }
+            }
+            // Internal core and distant open space must not match outer_mount_normal.
+            assert!(
+                outer_mount_normal(anchors[ANCHOR_CORE].0).is_none(),
+                "{hull:?} core must not match outer_mount_normal"
+            );
+            assert!(outer_mount_normal(Vec3::new(1e5, 1e5, 1e5)).is_none());
+
+            // Shield gens: opposite mid-ship hull flanks, vertical wall, clear of hangar x-ranges.
+            let shield_flanks = if hull == Hull::Aurora {
+                AURORA_SHIELD_FLANKS
+            } else {
+                BASTION_SHIELD_FLANKS
+            };
+            let check_flank_wall = |lx: f32, side: f32, lz: f32, label: &str| {
+                let probe_y = |z_probe: f32| {
+                    let from = data.to_server(Vec3::new(lx, 3000.0 * side, z_probe));
+                    let to = data.to_server(Vec3::new(lx, 0.0, z_probe));
+                    let hit = raycast_hulls(from.to_array(), to.to_array())
+                        .expect("flank probe must hit hull");
+                    3000.0 * side * (1.0 - hit.t)
+                };
+                let y_mid = probe_y(lz);
+                assert!(
+                    (probe_y(lz + 12.0) - y_mid).abs() < 2.0
+                        && (probe_y(lz - 12.0) - y_mid).abs() < 2.0,
+                    "{hull:?} {label} flank not vertical around z={lz} (y_mid={y_mid})"
+                );
+                if hull == Hull::Aurora {
+                    for &(x0, x1) in &AURORA_HANGAR_BAYS_X {
+                        assert!(
+                            f64::from(lx) < x0 - 100.0 || f64::from(lx) > x1 + 100.0,
+                            "Aurora {label} x={lx} too close to hangar [{x0}, {x1}]"
+                        );
+                    }
+                } else {
+                    assert!(
+                        f64::from(lx) < BASTION_BAY_X.0 - 100.0
+                            || f64::from(lx) > BASTION_BAY_X.1 + 100.0,
+                        "Bastion {label} x={lx} too close to hangar {:?}",
+                        BASTION_BAY_X
+                    );
+                }
+            };
+            for (idx, (&(pos, normal), &(lx, side, lz))) in anchors[ANCHOR_SHIELDS]
+                .iter()
+                .zip(shield_flanks.iter())
+                .enumerate()
+            {
+                let expected_side = if idx == 0 { 1.0 } else { -1.0 };
+                assert_eq!(side, expected_side);
+                let expected_normal = starboard * expected_side;
+                assert!(
+                    normal.y.abs() < 1e-4 && normal.distance(expected_normal) < 1e-4,
+                    "{hull:?} shield gen {idx} normal {normal} expected {expected_normal}"
+                );
+                assert!(
+                    (pos - origin).dot(expected_normal) > 100.0,
+                    "{hull:?} shield gen {idx} not outboard on expected flank"
+                );
+                check_flank_wall(lx, side, lz, &format!("shield gen {idx}"));
+            }
+            // Dorsal turrets: outward +Y, above origin.
+            for (idx, &(pos, normal)) in anchors[ANCHOR_DECK_TURRETS].iter().enumerate() {
+                assert!(
+                    normal.distance(Vec3::Y) < 1e-4,
+                    "{hull:?} dorsal turret {idx} normal {normal}"
+                );
+                assert!(
+                    pos.y > origin.y,
+                    "{hull:?} dorsal turret {idx} not above origin"
+                );
+            }
+            // Ventral turrets: outward -Y, below origin.
+            for (idx, &(pos, normal)) in anchors[ANCHOR_VENTRAL_TURRETS].iter().enumerate() {
+                assert!(
+                    normal.distance(-Vec3::Y) < 1e-4,
+                    "{hull:?} ventral {idx} normal {normal}"
+                );
+                assert!(pos.y < origin.y, "{hull:?} ventral {idx} not below origin");
+            }
+            // Flank turrets: horizontal ±lateral normal, outboard, vertical wall, clear of hangars.
+            let flank_specs = if hull == Hull::Aurora {
+                AURORA_FLANK_TURRETS
+            } else {
+                BASTION_FLANK_TURRETS
+            };
+            for (idx, (&(pos, normal), &(lx, side, lz))) in anchors[ANCHOR_FLANK_TURRETS]
+                .iter()
+                .zip(flank_specs.iter())
+                .enumerate()
+            {
+                let expected_normal = starboard * side;
+                assert!(
+                    normal.y.abs() < 1e-4 && normal.distance(expected_normal) < 1e-4,
+                    "{hull:?} flank turret {idx} normal {normal} expected {expected_normal}"
+                );
+                assert!(
+                    (pos - origin).dot(expected_normal) > 100.0,
+                    "{hull:?} flank turret {idx} not outboard on expected flank"
+                );
+                check_flank_wall(lx, side, lz, &format!("flank turret {idx}"));
+            }
+            // Stern turrets: aft normal, clear of engine hit spheres (> 60 m from every engine).
+            for (idx, &(pos, normal)) in anchors[ANCHOR_STERN_TURRETS].iter().enumerate() {
+                assert!(
+                    normal.distance(aft) < 1e-4,
+                    "{hull:?} stern turret {idx} normal {normal} expected {aft}"
+                );
+                for (e_idx, &(e_pos, _)) in anchors[ANCHOR_ENGINES].iter().enumerate() {
+                    let sep = pos.distance(e_pos);
+                    assert!(
+                        sep > 60.0,
+                        "{hull:?} stern turret {idx} too close to engine {e_idx} ({sep:.1} m)"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_asteroids_clear_carrier_hulls_and_bay_mouth_corridors() {
+        let asteroids = crate::default_arena_obstacles();
+        let bays = [
+            (
+                Hull::Aurora,
+                aurora_to_server([-465.0, -350.0, -10.0]),
+                hull_data(Hull::Aurora).dir_to_server(Vec3::NEG_Y),
+            ),
+            (
+                Hull::Aurora,
+                aurora_to_server([-795.0, -350.0, -10.0]),
+                hull_data(Hull::Aurora).dir_to_server(Vec3::NEG_Y),
+            ),
+            (
+                Hull::Bastion,
+                bastion_to_server([310.0, 0.0, -10.0]),
+                hull_data(Hull::Bastion).dir_to_server(Vec3::X),
+            ),
+        ];
+        for (idx, a) in asteroids.iter().enumerate() {
+            let center = Vec3::from(a.center);
+            assert_eq!(
+                separate_from_hulls(center, a.radius),
+                center,
+                "legacy asteroid {idx} intersects a carrier hull"
+            );
+            for (hull, mouth, launch_dir) in bays {
+                let end = mouth + launch_dir * EXTERIOR_DOCK_RANGE;
+                assert!(
+                    crate::sphere_sweep_hit(
+                        mouth,
+                        end,
+                        center,
+                        a.radius + crate::DEFAULT_SHIP_RADIUS
+                    )
+                    .is_none(),
+                    "legacy asteroid {idx} blocks {hull:?} bay mouth corridor"
+                );
+            }
         }
     }
 }

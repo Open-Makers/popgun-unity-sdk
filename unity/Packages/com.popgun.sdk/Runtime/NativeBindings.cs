@@ -26,7 +26,7 @@ namespace Popgun.Sdk
         public byte ShotSeq;
         public byte Weapon;
         public byte Character;
-        public byte Pad;
+        public byte Aux;
 
         public bool IsAlive => Alive != 0;
         public bool IsLocalPlayer => IsOwn != 0;

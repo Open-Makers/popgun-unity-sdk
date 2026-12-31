@@ -81,6 +81,11 @@ pub struct PopgunClient {
     drift_input: bool,
     missile_input: bool,
     missile_latched: bool,
+    space_shield_cmd_burst: u8,
+    space_shield_cmd_ticks: u8,
+    space_roll_rad: f32,
+    space_missile_target: u32,
+    space_nose_override: Option<(f32, f32)>,
     fps_input: Option<FpsControlInput>,
     #[cfg(all(
         any(feature = "genre-space", feature = "genre-moba"),
@@ -134,6 +139,11 @@ impl PopgunClient {
             drift_input: false,
             missile_input: false,
             missile_latched: false,
+            space_shield_cmd_burst: 0,
+            space_shield_cmd_ticks: 0,
+            space_roll_rad: 0.0,
+            space_missile_target: 0,
+            space_nose_override: None,
             fps_input: None,
             #[cfg(all(
                 any(feature = "genre-space", feature = "genre-moba"),
@@ -283,20 +293,30 @@ impl PopgunClient {
             any(feature = "genre-space", feature = "genre-moba"),
             not(target_arch = "wasm32")
         ))]
-        {
-            for mut bot in self.bots.drain(..) {
-                bot.session.disconnect();
-            }
+        let mut closing_bots = {
             self.bot_retry_at = None;
-        }
-        if let Some(mut session) = self.session.take() {
-            let emit_orphan_leave = session.hello_sent
-                && session.net.pump().is_some()
-                && !session.net.is_disconnected();
-            session.disconnect();
-            if emit_orphan_leave {
-                self.orphan_leave_tx = Some(protocol::encode(&Control::Leave));
+            std::mem::take(&mut self.bots)
+        };
+        let mut closing_session = self.session.take();
+        let emit_orphan_leave = closing_session.as_ref().is_some_and(|session| {
+            session.hello_sent && session.net.pump().is_some() && !session.net.is_disconnected()
+        });
+        {
+            let mut sessions: Vec<&mut Session> = Vec::new();
+            #[cfg(all(
+                any(feature = "genre-space", feature = "genre-moba"),
+                not(target_arch = "wasm32")
+            ))]
+            for bot in &mut closing_bots {
+                sessions.push(&mut bot.session);
             }
+            if let Some(session) = closing_session.as_mut() {
+                sessions.push(session);
+            }
+            Session::disconnect_many(&mut sessions);
+        }
+        if emit_orphan_leave {
+            self.orphan_leave_tx = Some(protocol::encode(&Control::Leave));
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -306,6 +326,11 @@ impl PopgunClient {
         self.latest_moba_hud = None;
         self.missile_input = false;
         self.missile_latched = false;
+        self.space_shield_cmd_burst = 0;
+        self.space_shield_cmd_ticks = 0;
+        self.space_roll_rad = 0.0;
+        self.space_missile_target = 0;
+        self.space_nose_override = None;
     }
 
     pub fn disconnect(&mut self) {
@@ -346,6 +371,38 @@ impl PopgunClient {
         if pressed {
             self.missile_latched = true;
         }
+    }
+
+    pub fn set_space_shield_cmd(&mut self, cmd: u8) {
+        if cmd != 0 {
+            self.space_shield_cmd_burst = cmd;
+            self.space_shield_cmd_ticks = 5;
+        }
+    }
+
+    pub fn set_space_roll(&mut self, roll_rad: f32) {
+        self.space_roll_rad = if roll_rad.is_finite() { roll_rad } else { 0.0 };
+    }
+
+    pub fn set_space_missile_target(&mut self, owner_id: u32) {
+        self.space_missile_target = owner_id;
+    }
+
+    pub fn set_space_nose(&mut self, oct_x: f32, oct_y: f32) {
+        self.space_nose_override = if oct_x.is_finite() && oct_y.is_finite() {
+            Some((oct_x, oct_y))
+        } else {
+            None
+        };
+    }
+
+    pub(crate) fn encode_space_roll(roll_rad: f32) -> i8 {
+        if !roll_rad.is_finite() {
+            return 0;
+        }
+        ((roll_rad / std::f32::consts::PI) * 127.0)
+            .round()
+            .clamp(-127.0, 127.0) as i8
     }
 
     #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -458,10 +515,11 @@ impl PopgunClient {
         if !supports_bots {
             return;
         }
-        while self.bots.len() > self.desired_bot_count {
-            if let Some(mut bot) = self.bots.pop() {
-                bot.session.disconnect();
-            }
+        if self.bots.len() > self.desired_bot_count {
+            let mut removed: Vec<_> = self.bots.drain(self.desired_bot_count..).collect();
+            let mut sessions: Vec<&mut Session> =
+                removed.iter_mut().map(|bot| &mut bot.session).collect();
+            Session::disconnect_many(&mut sessions);
         }
         if let Some(retry_at) = self.bot_retry_at {
             if Instant::now() < retry_at {
@@ -568,6 +626,36 @@ impl PopgunClient {
                                 self.missile_input,
                                 &mut self.missile_latched,
                             );
+                            let (
+                                space_shield_cmd,
+                                space_roll,
+                                space_missile_target,
+                                space_nose_oct_x,
+                                space_nose_oct_y,
+                            ) = if session.codec.name() == "space" {
+                                let cmd = if self.space_shield_cmd_ticks > 0 {
+                                    self.space_shield_cmd_ticks -= 1;
+                                    let c = self.space_shield_cmd_burst;
+                                    if self.space_shield_cmd_ticks == 0 {
+                                        self.space_shield_cmd_burst = 0;
+                                    }
+                                    c
+                                } else {
+                                    0
+                                };
+                                let (nx, ny) = carrier_aim_oct(self.space_nose_override, true);
+                                (
+                                    cmd,
+                                    Self::encode_space_roll(self.space_roll_rad),
+                                    self.space_missile_target,
+                                    nx,
+                                    ny,
+                                )
+                            } else {
+                                self.space_shield_cmd_burst = 0;
+                                self.space_shield_cmd_ticks = 0;
+                                (0, 0, 0, 0, 0)
+                            };
                             let input = BasicInput {
                                 move_x: axis_to_i8(mx),
                                 move_y: axis_to_i8(mz),
@@ -576,6 +664,11 @@ impl PopgunClient {
                                 buttons,
                                 aim_oct_x,
                                 aim_oct_y,
+                                space_shield_cmd,
+                                space_roll,
+                                space_missile_target,
+                                space_nose_oct_x,
+                                space_nose_oct_y,
                             };
                             session.send_basic_input(input, axis_to_i8(my));
                         }
@@ -596,28 +689,32 @@ impl PopgunClient {
                 not(target_arch = "wasm32")
             ))]
             {
-                let mut pruned_any = false;
-                self.bots.retain_mut(|bot| {
-                    if bot.session.net.update(clamped_dt).is_err()
+                let mut pruned = Vec::new();
+                let mut i = 0;
+                while i < self.bots.len() {
+                    let bot = &mut self.bots[i];
+                    let should_prune = if bot.session.net.update(clamped_dt).is_err()
                         || bot.session.net.is_disconnected()
                     {
-                        bot.session.disconnect();
-                        pruned_any = true;
-                        return false;
+                        true
+                    } else {
+                        if bot.session.net.is_connected() && !bot.session.hello_sent {
+                            bot.session.send_hello();
+                            bot.session.hello_sent = true;
+                        }
+                        bot.session.handle_controls();
+                        bot.session.rejected.is_some()
+                    };
+                    if should_prune {
+                        pruned.push(self.bots.remove(i));
+                    } else {
+                        i += 1;
                     }
-                    if bot.session.net.is_connected() && !bot.session.hello_sent {
-                        bot.session.send_hello();
-                        bot.session.hello_sent = true;
-                    }
-                    bot.session.handle_controls();
-                    if bot.session.rejected.is_some() {
-                        bot.session.disconnect();
-                        pruned_any = true;
-                        return false;
-                    }
-                    true
-                });
-                if pruned_any {
+                }
+                if !pruned.is_empty() {
+                    let mut sessions: Vec<&mut Session> =
+                        pruned.iter_mut().map(|bot| &mut bot.session).collect();
+                    Session::disconnect_many(&mut sessions);
                     self.bot_retry_at = Some(Instant::now() + BOT_RETRY_COOLDOWN);
                 }
                 if self.is_connected() && self.bots.len() != self.desired_bot_count {
