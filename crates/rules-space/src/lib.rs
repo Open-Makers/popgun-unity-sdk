@@ -974,7 +974,11 @@ fn respawn_ship(
     };
     // Thrust stays in world axes; only the aim points out of the hangar.
     ship.orientation = Quat::IDENTITY;
-    ship.aim_dir = Vec3::from(map.launch_direction(ship.team));
+    ship.aim_dir = if ship.npc.is_some() {
+        Vec3::NEG_Z
+    } else {
+        Vec3::from(map.launch_direction(ship.team))
+    };
     if let Some(e) = world.get_mut(ship.entity) {
         e.position = final_pos;
         e.velocity = Vec3::ZERO;
@@ -986,12 +990,43 @@ fn respawn_ship(
     });
 }
 
+fn npc_spawn_pos(i: u32, map: &SpaceMap, radius: f32) -> Vec3 {
+    let slot = i % 32;
+    let ring = i / 32;
+    let angle = (slot as f32) * 0.7 + (ring as f32) * 0.3;
+    let dist = 120.0 + (slot as f32) * 15.0;
+    let y_level = ring.div_ceil(2) as f32 * if ring % 2 == 1 { 40.0 } else { -40.0 };
+    let mut pos = Vec3::new(angle.cos() * dist, y_level, angle.sin() * dist);
+    for obs in map.obstacles() {
+        if obs.is_station {
+            continue;
+        }
+        let center = Vec3::from(obs.center);
+        let min_r = obs.radius + radius + 2.0;
+        let offset = pos - center;
+        if offset.length_squared() < min_r * min_r {
+            let dir = if offset.length_squared() > 1e-6 {
+                offset.normalize()
+            } else {
+                Vec3::X
+            };
+            pos = center + dir * min_r;
+        }
+    }
+    map.separate_from_hulls(pos, radius + 2.0)
+}
+
+fn steer_yaw_toward(forward: Vec3, dir: Vec3) -> i8 {
+    if forward.cross(dir).y >= 0.0 { 90 } else { -90 }
+}
+
 fn npc_input(
     id: PlayerId,
     role: NpcRole,
     pos: Vec3,
     forward: Vec3,
     nearest_target: Option<Vec3>,
+    arena_radius: f32,
     rng: &mut impl RngCore,
 ) -> SpaceInput {
     match role {
@@ -1012,18 +1047,27 @@ fn npc_input(
                 thrust_z: 100,
                 ..SpaceInput::default()
             };
-            if let Some(target_pos) = nearest_target {
+            let leash = arena_radius * 0.25;
+            if arena_radius > 0.0 && pos.length() > leash {
+                let to_origin = (-pos).normalize_or_zero();
+                if forward.dot(to_origin) <= 0.98 {
+                    input.yaw = steer_yaw_toward(forward, to_origin);
+                }
+            } else if let Some(target_pos) = nearest_target {
                 let to_target = (target_pos - pos).normalize_or_zero();
                 let dot = forward.dot(to_target);
                 if dot > 0.92 {
                     input.buttons |= BTN_FIRE_LASER;
                 } else {
-                    input.yaw = if forward.cross(to_target).y >= 0.0 {
-                        90
-                    } else {
-                        -90
-                    };
+                    input.yaw = steer_yaw_toward(forward, to_target);
                 }
+            } else if arena_radius > 0.0 && pos.length() > (arena_radius * 0.1).min(400.0) {
+                let to_origin = (-pos).normalize_or_zero();
+                if forward.dot(to_origin) <= 0.98 {
+                    input.yaw = steer_yaw_toward(forward, to_origin);
+                }
+            } else {
+                input.yaw = 16;
             }
             input
         }
@@ -1069,9 +1113,7 @@ impl GameRules for SpaceRules {
             } else {
                 NpcRole::Pirate
             };
-            let angle = (i as f32) * 0.7;
-            let dist = 120.0 + (i as f32) * 15.0;
-            let pos = Vec3::new(angle.cos() * dist, 0.0, angle.sin() * dist);
+            let pos = npc_spawn_pos(i, &map, cfg.ship_radius);
             let e = world.spawn(Entity {
                 owner: Some(id),
                 position: pos,
@@ -1079,6 +1121,7 @@ impl GameRules for SpaceRules {
                 ..Entity::default()
             });
             st.grid.upsert(id.0 as u64, pos);
+            st.carriers_spawns.insert(id, pos);
             st.ships.insert(id, Ship::new(e, cfg, Some(role)));
         }
         st
@@ -1281,14 +1324,28 @@ impl GameRules for SpaceRules {
             };
 
             let input = if let Some(role) = ship.npc {
+                let arena_radius = map.arena_radius();
+                let leash_sq = (arena_radius * 0.25).powi(2);
                 let nearest = player_positions
                     .iter()
+                    .filter(|(_, pos)| {
+                        (arena_radius <= 0.0 || pos.length_squared() <= leash_sq)
+                            && !map.is_in_hangar_zone(pos.to_array())
+                    })
                     .min_by(|a, b| {
                         a.1.distance_squared(prev_pos)
                             .total_cmp(&b.1.distance_squared(prev_pos))
                     })
                     .map(|(_, pos)| *pos);
-                npc_input(id, role, prev_pos, ship.forward(), nearest, ctx.rng)
+                npc_input(
+                    id,
+                    role,
+                    prev_pos,
+                    ship.forward(),
+                    nearest,
+                    arena_radius,
+                    ctx.rng,
+                )
             } else {
                 ctx.inputs.get(&id).copied().unwrap_or_default()
             };
@@ -1543,6 +1600,12 @@ impl GameRules for SpaceRules {
             }
 
             // 6DOF linear thrust + boost + flight-assist damping.
+            if ship.npc.is_some() && input.yaw != 0 {
+                // NPCs steer in body yaw; human/bot ships keep world-space thrust (`Quat::IDENTITY`).
+                ship.orientation = (Quat::from_rotation_y(axis(input.yaw) * cfg.rot_speed * dt)
+                    * ship.orientation)
+                    .normalize();
+            }
             let local_thrust = Vec3::new(
                 axis(input.thrust_x),
                 axis(input.thrust_y),
@@ -4457,5 +4520,121 @@ mod tests {
                 });
             }
         }
+    }
+
+    #[test]
+    fn carriers_npcs_stay_in_open_space_without_collision_spam() {
+        for with_bot in [false, true] {
+            let cfg = SpaceConfig {
+                npc_patrols: 5,
+                npc_pirates: 5,
+                ..SpaceConfig::test_fixture()
+            };
+            let map = cfg.map.clone().expect("carriers map");
+            let mut sim = Sim::<SpaceRules>::new(&MapData::default(), cfg, 42, 30);
+            if with_bot {
+                join_named(&mut sim, ALICE, "Bot-Alpha");
+            }
+            let npc_ids: Vec<PlayerId> = (0..10u32).map(|i| PlayerId(0x8000_0000 + i)).collect();
+            let mut prev_pos: BTreeMap<PlayerId, Vec3> = npc_ids
+                .iter()
+                .map(|&id| {
+                    let e = sim.state.ship_of(id).unwrap().entity;
+                    (id, sim.world.get(e).unwrap().position)
+                })
+                .collect();
+            let mut total_moved: BTreeMap<PlayerId, f32> =
+                npc_ids.iter().map(|&id| (id, 0.0)).collect();
+
+            for tick in 0..4_000u32 {
+                let events = sim.tick(BTreeMap::new());
+                for ev in events {
+                    match ev {
+                        SpaceEvent::Collision { player, .. } if npc_ids.contains(&player) => {
+                            panic!(
+                                "with_bot={with_bot} tick={tick}: unexpected NPC collision {ev:?}"
+                            );
+                        }
+                        SpaceEvent::Destroyed { victim, .. } if npc_ids.contains(&victim) => {
+                            panic!(
+                                "with_bot={with_bot} tick={tick}: unexpected NPC destruction {ev:?}"
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                for &id in &npc_ids {
+                    let ship = sim.state.ship_of(id).unwrap();
+                    assert_eq!(ship.out_of_bounds_timer, 0.0, "NPC {id:?} went OOB");
+                    let pos = sim.world.get(ship.entity).unwrap().position;
+                    assert!(
+                        pos.length() < 2_200.0,
+                        "with_bot={with_bot} tick={tick}: NPC {id:?} wandered too far: {pos:?}"
+                    );
+                    assert!(
+                        !map.is_in_hangar_zone(pos.to_array()),
+                        "with_bot={with_bot} tick={tick}: NPC {id:?} entered hangar zone: {pos:?}"
+                    );
+                    let prev = prev_pos.insert(id, pos).unwrap();
+                    *total_moved.get_mut(&id).unwrap() += pos.distance(prev);
+                }
+            }
+            for &id in &npc_ids {
+                assert!(
+                    total_moved[&id] > 1_000.0,
+                    "with_bot={with_bot}: NPC {id:?} stalled, moved only {}",
+                    total_moved[&id]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn npc_respawn_and_max_spawn_stay_outside_carrier_hangars() {
+        let cfg = SpaceConfig {
+            npc_patrols: 5,
+            npc_pirates: 5,
+            respawn_secs: 0.1,
+            ..SpaceConfig::test_fixture()
+        };
+        let map = cfg.map.clone().expect("carriers map");
+        for i in 0..MAX_NPCS {
+            let pos = npc_spawn_pos(i, &map, cfg.ship_radius);
+            assert!(
+                !map.is_in_hangar_zone(pos.to_array()),
+                "NPC spawn {i} landed in hangar zone: {pos:?}"
+            );
+            assert!(
+                map.resolve_carrier_contact(pos, pos, cfg.ship_radius)
+                    .is_none(),
+                "NPC spawn {i} overlapped carrier hull: {pos:?}"
+            );
+        }
+
+        let mut sim = Sim::<SpaceRules>::new(&MapData::default(), cfg, 7, 30);
+        let pirate = PlayerId(0x8000_0005);
+        let ship = sim.state.ships.get_mut(&pirate).unwrap();
+        ship.alive = false;
+        ship.respawn_timer = 0.0;
+        let events = sim.tick(BTreeMap::new());
+        assert!(
+            events
+                .iter()
+                .any(|ev| matches!(ev, SpaceEvent::Respawned { player, .. } if *player == pirate))
+        );
+        let pos = sim
+            .world
+            .get(sim.state.ship_of(pirate).unwrap().entity)
+            .unwrap()
+            .position;
+        assert!(
+            !map.is_in_hangar_zone(pos.to_array()),
+            "NPC respawned inside hangar zone: {pos:?}"
+        );
+        assert!(
+            map.resolve_carrier_contact(pos, pos, DEFAULT_SHIP_RADIUS)
+                .is_none(),
+            "NPC respawned inside carrier hull: {pos:?}"
+        );
     }
 }
