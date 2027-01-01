@@ -25,6 +25,13 @@ rules-test = { path = "../rules-test", optional = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 net = { path = "../net" }
 
+[dev-dependencies]
+config = { path = "../config" }
+rules-fps = { path = "../rules-fps", features = ["test-support"] }
+rules-moba = { path = "../rules-moba", features = ["test-support"] }
+rules-space = { path = "../rules-space", features = ["test-support"] }
+rules-survival = { path = "../rules-survival", features = ["test-support"] }
+
 [features]
 default = ["genre-space", "genre-fps", "genre-moba", "genre-survival", "genre-test"]
 genre-space = ["dep:rules-space"]

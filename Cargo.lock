@@ -476,6 +476,7 @@ name = "rules-fps"
 version = "0.1.0"
 dependencies = [
  "bitcode",
+ "config",
  "glam 0.30.10",
  "hdrhistogram",
  "serde",
@@ -489,6 +490,7 @@ name = "rules-moba"
 version = "0.1.0"
 dependencies = [
  "bitcode",
+ "config",
  "glam 0.30.10",
  "serde",
  "sim",
@@ -501,6 +503,7 @@ name = "rules-space"
 version = "0.1.0"
 dependencies = [
  "bitcode",
+ "config",
  "glam 0.30.10",
  "hdrhistogram",
  "rand_core 0.9.5",
@@ -515,6 +518,7 @@ name = "rules-survival"
 version = "0.1.0"
 dependencies = [
  "bitcode",
+ "config",
  "glam 0.30.10",
  "serde",
  "sim",
@@ -535,6 +539,7 @@ dependencies = [
 name = "sdk-ffi"
 version = "0.1.0"
 dependencies = [
+ "config",
  "net",
  "protocol",
  "rules-fps",

@@ -24,6 +24,9 @@ use thiserror::Error;
 
 pub use pgmap::{MapGeometry, PgMap, PgMapError, TriggerVolume};
 
+/// Embedded settings schema, defaults, and panel metadata for `FpsConfig`.
+pub const SETTINGS_TOML: &str = include_str!("../settings.toml");
+
 pub const BTN_FIRE: u8 = 1 << 0;
 pub const BTN_JUMP: u8 = 1 << 1;
 pub const BTN_SPRINT: u8 = 1 << 2;
@@ -159,6 +162,7 @@ impl std::fmt::Display for FpsEvent {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Aabb {
     pub min: [f32; 3],
     pub max: [f32; 3],
@@ -182,6 +186,7 @@ impl Aabb {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, bitcode::Encode, bitcode::Decode)]
+#[serde(deny_unknown_fields)]
 pub struct SpawnPoint {
     pub position: [f32; 3],
     /// `0` = any / DM, `1` = team A, `2` = team B.
@@ -190,6 +195,7 @@ pub struct SpawnPoint {
 
 /// Godot-exported FPS arena map (floor plane `y = 0`, solid AABB geometry, spawn points).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FpsMap {
     pub name: String,
     pub half_extent: f32,
@@ -289,35 +295,20 @@ impl FpsMap {
     }
 }
 
-fn default_crouch_speed() -> f32 {
-    1.55
-}
-
-fn default_crouch_capsule_height() -> f32 {
-    1.25
-}
-
-fn default_crouch_eye_height() -> f32 {
-    1.05
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FpsConfig {
     pub mode: GameMode,
     pub friendly_fire: bool,
     pub walk_speed: f32,
     pub sprint_speed: f32,
-    #[serde(default = "default_crouch_speed")]
     pub crouch_speed: f32,
     pub air_control: f32,
     pub jump_velocity: f32,
     pub gravity: f32,
     pub capsule_radius: f32,
     pub capsule_height: f32,
-    #[serde(default = "default_crouch_capsule_height")]
     pub crouch_capsule_height: f32,
     pub eye_height: f32,
-    #[serde(default = "default_crouch_eye_height")]
     pub crouch_eye_height: f32,
     pub max_health: f32,
     pub start_armor: f32,
@@ -326,7 +317,9 @@ pub struct FpsConfig {
     /// Maximum lag-compensation rewind window in milliseconds (e.g. 200 ms).
     pub max_rewind_ms: u32,
     pub score_limit: u32,
-    pub map: FpsMap,
+    /// Loaded FPS map geometry/spawns, attached from a `.toml` or `.pgmap` file.
+    #[serde(skip)]
+    pub map: Option<FpsMap>,
     /// Optional compiled 3D triangle-mesh BVH loaded from a `.pgmap` file.
     #[serde(skip)]
     pub geometry: Option<Arc<MapGeometry>>,
@@ -335,27 +328,12 @@ pub struct FpsConfig {
 impl Schema for FpsConfig {}
 
 impl FpsConfig {
-    /// Builds an `FpsConfig` backed by a 3D `.pgmap` triangle mesh and its deterministic BVH.
-    pub fn from_pgmap(pgmap: &PgMap) -> Result<Self, PgMapError> {
-        let geom = Arc::new(MapGeometry::build(pgmap)?);
-        let map = FpsMap {
-            name: pgmap.name.clone(),
-            half_extent: pgmap.half_extent,
-            obstacles: Vec::new(),
-            spawns: pgmap.spawns.clone(),
-        };
-        Ok(Self {
-            map,
-            geometry: Some(geom),
-            ..Self::default()
-        })
-    }
-
     /// Returns the active map content hash (`.pgmap` BVH hash when loaded, otherwise TOML hash).
     pub fn map_hash(&self) -> u64 {
-        self.geometry
-            .as_ref()
-            .map_or_else(|| self.map.content_hash(), |g| g.content_hash)
+        self.geometry.as_ref().map_or_else(
+            || self.map.as_ref().map_or(0, FpsMap::content_hash),
+            |g| g.content_hash,
+        )
     }
 
     /// Validates scalar gameplay parameters without requiring a loaded map.
@@ -412,11 +390,15 @@ impl FpsConfig {
 
     pub fn validate(&self) -> Result<(), String> {
         self.validate_params()?;
-        self.map.validate().map_err(|e| format!("map: {e}"))?;
-        if self.capsule_radius >= self.map.half_extent {
+        let map = self
+            .map
+            .as_ref()
+            .ok_or_else(|| "map: missing loaded FPS map".to_owned())?;
+        map.validate().map_err(|e| format!("map: {e}"))?;
+        if self.capsule_radius >= map.half_extent {
             return Err(format!(
                 "capsule_radius ({}) must be < map.half_extent ({})",
-                self.capsule_radius, self.map.half_extent
+                self.capsule_radius, map.half_extent
             ));
         }
         Ok(())
@@ -424,10 +406,13 @@ impl FpsConfig {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn test_fixture() -> Self {
-        Self {
-            map: FpsMap::test_fixture(),
-            ..Self::default()
-        }
+        let schema = config::settings::parse(SETTINGS_TOML).expect("valid settings.toml");
+        let defaults = config::settings::defaults_table(&schema);
+        let mut cfg: Self = toml::Value::Table(defaults)
+            .try_into()
+            .expect("settings.toml defaults must deserialize into FpsConfig");
+        cfg.map = Some(FpsMap::test_fixture());
+        cfg
     }
 }
 
@@ -444,39 +429,6 @@ fn check_non_negative(name: &str, v: f32) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("{name} must be finite and >= 0 (got {v})"))
-    }
-}
-
-impl Default for FpsConfig {
-    fn default() -> Self {
-        Self {
-            mode: GameMode::TeamDeathmatch,
-            friendly_fire: false,
-            walk_speed: 4.4,
-            sprint_speed: 6.2,
-            crouch_speed: default_crouch_speed(),
-            air_control: 0.35,
-            jump_velocity: 6.5,
-            gravity: 20.0,
-            capsule_radius: 0.4,
-            capsule_height: 1.8,
-            crouch_capsule_height: default_crouch_capsule_height(),
-            eye_height: 1.6,
-            crouch_eye_height: default_crouch_eye_height(),
-            max_health: 100.0,
-            start_armor: 50.0,
-            armor_absorption: 0.5,
-            respawn_delay_secs: 3.0,
-            max_rewind_ms: 200,
-            score_limit: 50,
-            map: FpsMap {
-                name: String::new(),
-                half_extent: 40.0,
-                obstacles: Vec::new(),
-                spawns: Vec::new(),
-            },
-            geometry: None,
-        }
     }
 }
 
@@ -601,7 +553,11 @@ impl GameRules for FpsRules {
             mode: cfg.mode,
             max_health: cfg.max_health,
             start_armor: cfg.start_armor,
-            spawns: cfg.map.spawns.clone(),
+            spawns: cfg
+                .map
+                .as_ref()
+                .map(|m| m.spawns.clone())
+                .unwrap_or_default(),
         }
     }
 
@@ -815,7 +771,9 @@ impl GameRules for FpsRules {
             }
 
             let max_push = (cfg.capsule_radius * 0.375).min(0.15);
-            let lim = (cfg.map.half_extent - cfg.capsule_radius).max(0.0);
+            let map_half_extent = cfg.map.as_ref().map_or(0.0, |m| m.half_extent);
+            let obstacles: &[Aabb] = cfg.map.as_ref().map_or(&[], |m| m.obstacles.as_slice());
+            let lim = (map_half_extent - cfg.capsule_radius).max(0.0);
             for (k, &(eid, cap_h)) in alive.iter().enumerate() {
                 let mut delta = deltas[k];
                 let len = delta.length();
@@ -846,23 +804,18 @@ impl GameRules for FpsRules {
                     }
                     pos.x = pos.x.clamp(-lim, lim);
                     pos.z = pos.z.clamp(-lim, lim);
-                    if !cfg.map.obstacles.is_empty() {
+                    if !obstacles.is_empty() {
                         resolve_obstacles_horizontal(
                             &mut pos,
                             cfg.capsule_radius,
                             cap_h,
-                            &cfg.map.obstacles,
+                            obstacles,
                         );
                         pos.x = pos.x.clamp(-lim, lim);
                         pos.z = pos.z.clamp(-lim, lim);
                     }
                 } else {
-                    resolve_obstacles_horizontal(
-                        &mut pos,
-                        cfg.capsule_radius,
-                        cap_h,
-                        &cfg.map.obstacles,
-                    );
+                    resolve_obstacles_horizontal(&mut pos, cfg.capsule_radius, cap_h, obstacles);
                     pos.x = pos.x.clamp(-lim, lim);
                     pos.z = pos.z.clamp(-lim, lim);
                 }
@@ -1110,7 +1063,8 @@ fn can_stand_up(pos: Vec3, cfg: &FpsConfig) -> bool {
     }
     let test_r = (cfg.capsule_radius - 0.02).max(0.05);
     let r_sq = test_r * test_r;
-    for obs in &cfg.map.obstacles {
+    let obstacles: &[Aabb] = cfg.map.as_ref().map_or(&[], |m| m.obstacles.as_slice());
+    for obs in obstacles {
         let min = obs.min_vec();
         let max = obs.max_vec();
         if min.y >= pos.y + cfg.crouch_capsule_height - 0.05 && min.y < pos.y + cfg.capsule_height {
@@ -1173,6 +1127,9 @@ fn step_movement(ent: &mut Entity, ps: &mut FpsPlayer, input: FpsInput, dt: f32,
     ps.jump_held = jump_pressed;
 
     let cap_h = active_capsule_height(ps.crouched, cfg);
+    let map_half_extent = cfg.map.as_ref().map_or(0.0, |m| m.half_extent);
+    let obstacles: &[Aabb] = cfg.map.as_ref().map_or(&[], |m| m.obstacles.as_slice());
+    let lim = (map_half_extent - cfg.capsule_radius).max(0.0);
 
     if let Some(geom) = &cfg.geometry {
         let disp = ent.velocity * dt;
@@ -1189,17 +1146,16 @@ fn step_movement(ent: &mut Entity, ps: &mut FpsPlayer, input: FpsInput, dt: f32,
                 cap_h,
             );
         }
-        let lim = cfg.map.half_extent - cfg.capsule_radius;
         ent.position.x = ent.position.x.clamp(-lim, lim);
         ent.position.z = ent.position.z.clamp(-lim, lim);
-        if !cfg.map.obstacles.is_empty() {
+        if !obstacles.is_empty() {
             resolve_capsule_obstacles(
                 &mut ent.position,
                 &mut ent.velocity,
                 &mut ps.grounded,
                 cfg.capsule_radius,
                 cap_h,
-                &cfg.map.obstacles,
+                obstacles,
             );
         }
         return;
@@ -1207,7 +1163,6 @@ fn step_movement(ent: &mut Entity, ps: &mut FpsPlayer, input: FpsInput, dt: f32,
 
     ent.position += ent.velocity * dt;
 
-    let lim = cfg.map.half_extent - cfg.capsule_radius;
     ent.position.x = ent.position.x.clamp(-lim, lim);
     ent.position.z = ent.position.z.clamp(-lim, lim);
 
@@ -1227,7 +1182,7 @@ fn step_movement(ent: &mut Entity, ps: &mut FpsPlayer, input: FpsInput, dt: f32,
         &mut ps.grounded,
         cfg.capsule_radius,
         cap_h,
-        &cfg.map.obstacles,
+        obstacles,
     );
 }
 
@@ -1261,7 +1216,8 @@ fn raycast_shot(
     {
         max_dist = t;
     }
-    for obs in &cfg.map.obstacles {
+    let obstacles: &[Aabb] = cfg.map.as_ref().map_or(&[], |m| m.obstacles.as_slice());
+    for obs in obstacles {
         if let Some(t) = ray_aabb_distance(eye, dir, obs.min_vec(), obs.max_vec(), max_dist) {
             max_dist = t;
         }
@@ -1616,8 +1572,8 @@ position = [20.0, 0.0, 20.0]
 team = 2
 "#;
         let cfg = FpsConfig {
-            map: FpsMap::from_toml(toml_map).unwrap(),
-            ..Default::default()
+            map: Some(FpsMap::from_toml(toml_map).unwrap()),
+            ..FpsConfig::test_fixture()
         };
         let mut sim = Sim::<FpsRules>::new(&MapData::default(), cfg, 99, 128);
         for p in 1..=16_u32 {
@@ -1791,9 +1747,10 @@ team = 0
 
     #[test]
     fn blunderbuss_aggregates_pellets_into_single_hit_and_tdm_uses_all_spawns() {
-        let mut cfg = FpsConfig::default();
-        cfg.map.obstacles.clear();
-        cfg.map.spawns = (0..8)
+        let mut cfg = FpsConfig::test_fixture();
+        let map = cfg.map.as_mut().unwrap();
+        map.obstacles.clear();
+        map.spawns = (0..8)
             .map(|i| SpawnPoint {
                 position: [(i as f32) * 3.0, 0.0, 0.0],
                 team: if i < 4 { 1 } else { 2 },
@@ -1907,14 +1864,14 @@ team = 0
         );
 
         let cfg = FpsConfig {
-            map: FpsMap {
+            map: Some(FpsMap {
                 name: pg.name,
                 half_extent: pg.half_extent,
                 spawns: pg.spawns,
                 obstacles: Vec::new(),
-            },
+            }),
             geometry: Some(Arc::new(geom)),
-            ..FpsConfig::default()
+            ..FpsConfig::test_fixture()
         };
         let mut sim = Sim::<FpsRules>::new(&MapData::default(), cfg, 99, 128);
         for p in 1..=10_u32 {
@@ -2158,14 +2115,14 @@ team = 0
         );
 
         let cfg = FpsConfig {
-            map: FpsMap {
+            map: Some(FpsMap {
                 name: pg.name,
                 half_extent: pg.half_extent,
                 spawns: pg.spawns,
                 obstacles: Vec::new(),
-            },
+            }),
             geometry: Some(Arc::new(geom)),
-            ..FpsConfig::default()
+            ..FpsConfig::test_fixture()
         };
         let mut sim = Sim::<FpsRules>::new(&MapData::default(), cfg, 101, 128);
         sim.join(PlayerId(1), &JoinData::default());
@@ -2217,8 +2174,9 @@ team = 0
     #[test]
     fn pvp_horizontal_separation_pushes_overlapping_players_apart_without_wall_tunneling() {
         let mut cfg = FpsConfig::test_fixture();
-        cfg.map.half_extent = 10.0;
-        cfg.map.obstacles = vec![Aabb::new(
+        let map = cfg.map.as_mut().unwrap();
+        map.half_extent = 10.0;
+        map.obstacles = vec![Aabb::new(
             Vec3::new(-1.0, 0.0, -5.0),
             Vec3::new(0.0, 3.0, 5.0),
         )];
@@ -2253,9 +2211,9 @@ team = 0
     fn join_and_respawn_orient_player_yaw_toward_origin() {
         let mut cfg = FpsConfig {
             respawn_delay_secs: 0.05,
-            ..Default::default()
+            ..FpsConfig::test_fixture()
         };
-        cfg.map.spawns = vec![
+        cfg.map.as_mut().unwrap().spawns = vec![
             SpawnPoint {
                 position: [0.0, 0.0, 15.0],
                 team: 1,
@@ -2313,7 +2271,7 @@ team = 0
     #[test]
     fn crouch_slows_movement_and_overrides_sprint() {
         let mut cfg = FpsConfig::test_fixture();
-        cfg.map.obstacles.clear();
+        cfg.map.as_mut().unwrap().obstacles.clear();
         assert!(
             cfg.crouch_speed < 0.45 * cfg.walk_speed,
             "crouch speed must be noticeably slower than walk speed"
@@ -2367,7 +2325,7 @@ team = 0
     #[test]
     fn crouch_stand_up_blocked_under_low_obstacle_then_uncrouches_outside() {
         let mut cfg = FpsConfig::test_fixture();
-        cfg.map.obstacles = vec![Aabb::new(
+        cfg.map.as_mut().unwrap().obstacles = vec![Aabb::new(
             Vec3::new(-1.5, 1.45, -1.5),
             Vec3::new(1.5, 1.90, 1.5),
         )];
@@ -2408,7 +2366,7 @@ team = 0
     #[test]
     fn crouched_target_ducks_standing_headshot_and_takes_crouched_headshot() {
         let mut cfg = FpsConfig::test_fixture();
-        cfg.map.obstacles.clear();
+        cfg.map.as_mut().unwrap().obstacles.clear();
         let mut sim = Sim::<FpsRules>::new(&MapData::default(), cfg.clone(), 33, 128);
         sim.join(PlayerId(1), &JoinData::default());
         sim.join(PlayerId(2), &JoinData::default());
@@ -2567,8 +2525,14 @@ team = 0
     }
 
     #[test]
-    fn config_validate_default_and_invalid_cases() {
+    fn config_validate_fixture_and_invalid_cases() {
         assert!(FpsConfig::test_fixture().validate().is_ok());
+
+        let mut no_map = FpsConfig::test_fixture();
+        no_map.map = None;
+        let err = no_map.validate().unwrap_err();
+        assert!(err.contains("map"), "unexpected err: {err}");
+        assert!(no_map.validate_params().is_ok());
 
         let cfg = FpsConfig {
             walk_speed: 0.0,
@@ -2578,13 +2542,96 @@ team = 0
         assert!(err.contains("walk_speed"), "unexpected err: {err}");
 
         let mut cfg = FpsConfig::test_fixture();
-        cfg.map.spawns.clear();
+        cfg.map.as_mut().unwrap().spawns.clear();
         let err = cfg.validate().unwrap_err();
         assert!(err.contains("map"), "unexpected err: {err}");
 
         let mut cfg = FpsConfig::test_fixture();
-        cfg.capsule_radius = cfg.map.half_extent;
+        cfg.capsule_radius = cfg.map.as_ref().unwrap().half_extent;
         let err = cfg.validate().unwrap_err();
         assert!(err.contains("capsule_radius"), "unexpected err: {err}");
+    }
+
+    #[test]
+    fn settings_toml_defaults_in_range_and_basic_list() {
+        let schema = config::settings::parse(SETTINGS_TOML).expect("valid settings.toml");
+        let defaults = config::settings::defaults_table(&schema);
+        let checked =
+            config::settings::check(&schema, &defaults).expect("defaults must pass check()");
+        assert!(checked.unknown.is_empty());
+        let from_settings: FpsConfig = toml::Value::Table(checked.table)
+            .try_into()
+            .expect("settings defaults deserialize into FpsConfig");
+        assert!(from_settings.validate_params().is_ok());
+
+        let basic: Vec<&str> = schema
+            .iter()
+            .filter(|s| s.level == config::settings::Level::Basic)
+            .map(|s| s.path.as_str())
+            .collect();
+        assert_eq!(
+            basic,
+            vec![
+                "mode",
+                "score_limit",
+                "friendly_fire",
+                "respawn_delay_secs",
+                "max_health",
+            ]
+        );
+    }
+
+    #[test]
+    fn settings_toml_covers_all_fps_config_fields() {
+        let schema = config::settings::parse(SETTINGS_TOML).expect("valid settings.toml");
+        let val = toml::Value::try_from(FpsConfig::test_fixture()).expect("serialize FpsConfig");
+        let table = val.as_table().expect("FpsConfig must serialize as table");
+        let checked = config::settings::check(&schema, table)
+            .expect("settings.toml must cover every scalar leaf");
+        assert!(
+            checked.unknown.is_empty(),
+            "FpsConfig has fields missing from settings.toml: {:?}",
+            checked.unknown
+        );
+    }
+
+    #[test]
+    fn settings_toml_numeric_bounds_validate() {
+        let schema = config::settings::parse(SETTINGS_TOML).expect("valid settings.toml");
+        let base = config::settings::defaults_table(&schema);
+        let map = FpsMap::test_fixture();
+
+        for spec in &schema {
+            for (bound_name, bound_val) in [("min", spec.min), ("max", spec.max)] {
+                let Some(v) = bound_val else { continue };
+                let toml_bound = match spec.default {
+                    toml::Value::Integer(_) => toml::Value::Integer(v as i64),
+                    toml::Value::Float(_) => toml::Value::Float(v),
+                    _ => continue,
+                };
+                let mut tbl = base.clone();
+                tbl.insert(spec.path.clone(), toml_bound.clone());
+                let checked = config::settings::check(&schema, &tbl)
+                    .unwrap_or_else(|e| panic!("{} {bound_name} failed check(): {e}", spec.path));
+                assert!(
+                    checked.unknown.is_empty(),
+                    "{} {bound_name} produced unknown keys: {:?}",
+                    spec.path,
+                    checked.unknown
+                );
+                let mut cfg: FpsConfig = toml::Value::Table(checked.table)
+                    .try_into()
+                    .unwrap_or_else(|e| {
+                        panic!("{} {bound_name} failed deserialize: {e}", spec.path)
+                    });
+                cfg.map = Some(map.clone());
+                cfg.validate().unwrap_or_else(|e| {
+                    panic!(
+                        "{} {bound_name} ({toml_bound}) failed validate(): {e}",
+                        spec.path
+                    )
+                });
+            }
+        }
     }
 }

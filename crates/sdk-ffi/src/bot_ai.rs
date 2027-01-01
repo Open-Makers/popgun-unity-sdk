@@ -1,6 +1,6 @@
 use crate::bot_steering::{
-    BotDifficulty, BotManeuver, DifficultyProfile, MAX_EST_SPEED, MIN_CMD_SPEED, RULE_MAX_SPEED,
-    SteeringContext, TELEPORT_SPEED_FACTOR, compute_arena_pull, compute_goal_direction_and_speed,
+    BotDifficulty, BotManeuver, DifficultyProfile, MAX_EST_SPEED, MIN_CMD_SPEED, SteeringContext,
+    TELEPORT_SPEED_FACTOR, compute_arena_pull, compute_goal_direction_and_speed,
     compute_obstacle_avoidance, compute_outer_arena_pull, compute_separation,
     deterministic_aim_error, hash_u32, hash_unit_f32, lateral_axis, patrol_initial_heading,
     step_heading_smooth, v_add, v_clamp_len, v_dot, v_len, v_lerp, v_norm, v_scale, v_sub,
@@ -13,10 +13,6 @@ use rules_space::{
     KIND_PLASMA, KIND_SHIELD_GEN, KIND_TORPEDO, SpaceMap, TEAM_AURORA,
 };
 
-/// Carriers-map speed cap, equal to `SpaceConfig::default().max_speed`.
-const CARRIERS_MAX_SPEED: f32 = 130.0;
-/// Carriers-map boost multiplier, equal to `SpaceConfig::default().boost_multiplier`.
-const CARRIERS_BOOST_MULTIPLIER: f32 = 205.0 / 130.0;
 const NORMAL_BOOST_BURST_MAX_SECS: f32 = 2.5;
 const NORMAL_BOOST_COOLDOWN_SECS: f32 = 8.0;
 const HUMAN_ENGAGE_RANGE: f32 = 1500.0;
@@ -43,6 +39,8 @@ const STERN_APPROACH_DIST: f32 = 580.0;
 
 #[derive(Default, Clone, Copy)]
 struct BotWeaponConfig {
+    max_speed: Option<f32>,
+    boost_multiplier: Option<f32>,
     missile_cooldown: Option<f32>,
     missile_lock_range: Option<f32>,
     torpedo_cooldown: Option<f32>,
@@ -58,6 +56,8 @@ impl BotWeaponConfig {
                 .filter(|v| v.is_finite() && *v > 0.0)
         };
         Self {
+            max_speed: f("max_speed"),
+            boost_multiplier: f("boost_multiplier").filter(|v| *v >= 1.0),
             missile_cooldown: f("missile_cooldown"),
             missile_lock_range: f("missile_lock_range"),
             torpedo_cooldown: f("assault.torpedo.cooldown"),
@@ -446,18 +446,30 @@ impl SpaceBotAi {
         if me.team == 0 {
             return (BasicInput::default(), 0);
         }
-        let max_speed = CARRIERS_MAX_SPEED;
+        let (Some(max_speed), Some(boost_multiplier)) =
+            (self.weapons.max_speed, self.weapons.boost_multiplier)
+        else {
+            return (BasicInput::default(), 0);
+        };
         self.target_lock_timer += dt;
 
+        let boost_speed = max_speed * boost_multiplier;
         let profile = self.profile(difficulty);
-        let damage_drop = self.update_self_kinematics(me, snapshot_tick, tick_hz, profile, map);
+        let damage_drop =
+            self.update_self_kinematics(me, snapshot_tick, tick_hz, profile, boost_speed, map);
         self.damage_accum += damage_drop;
-        let human = self.update_human_kinematics(own_player_id, entities, snapshot_tick, tick_hz);
+        let human = self.update_human_kinematics(
+            own_player_id,
+            entities,
+            snapshot_tick,
+            tick_hz,
+            boost_speed,
+        );
         let human_chasing = self.is_human_chasing(me, human);
         let target = self.pick_carrier_target(me, own_player_id, entities, map);
 
         if let Some(t) = target {
-            self.update_target_kinematics(t, snapshot_tick, tick_hz);
+            self.update_target_kinematics(t, snapshot_tick, tick_hz, boost_speed);
         } else {
             self.tracked_target = None;
             self.last_target_tick = None;
@@ -479,6 +491,7 @@ impl SpaceBotAi {
             profile,
             suppress_human_extend,
             human_chasing,
+            max_speed,
             map,
         );
         let (tail_holding, flank_side) = if plan.is_some() {
@@ -634,10 +647,7 @@ impl SpaceBotAi {
         let (effective_goal_speed, effective_max_speed) = if boost_active {
             // Server multiplies thrust by `max_speed * boost_multiplier` when BTN_BOOST is set;
             // normalize against the boosted cap so commanded speed matches actual speed.
-            (
-                goal_speed * CARRIERS_BOOST_MULTIPLIER,
-                max_speed * CARRIERS_BOOST_MULTIPLIER,
-            )
+            (goal_speed * boost_multiplier, max_speed * boost_multiplier)
         } else {
             (goal_speed, max_speed)
         };
@@ -792,11 +802,16 @@ impl SpaceBotAi {
         }
     }
 
-    fn extend_plan(&self, profile: DifficultyProfile, human_chasing: bool) -> CarrierPlan {
+    fn extend_plan(
+        &self,
+        profile: DifficultyProfile,
+        human_chasing: bool,
+        max_speed: f32,
+    ) -> CarrierPlan {
         let speed = if human_chasing {
             profile.attack_speed
         } else {
-            CARRIERS_MAX_SPEED
+            max_speed
         };
         CarrierPlan::steer(self.extend_dir, speed, !human_chasing)
     }
@@ -812,6 +827,7 @@ impl SpaceBotAi {
         profile: DifficultyProfile,
         suppress_human_extend: bool,
         human_chasing: bool,
+        max_speed: f32,
         map: &SpaceMap,
     ) -> Option<CarrierPlan> {
         let me_pos = [me.x, me.y, me.z];
@@ -850,11 +866,7 @@ impl SpaceBotAi {
             let far = v_len(to_home) > 400.0;
             return Some(CarrierPlan::steer(
                 v_norm(to_home),
-                if far {
-                    CARRIERS_MAX_SPEED
-                } else {
-                    profile.attack_speed
-                },
+                if far { max_speed } else { profile.attack_speed },
                 far,
             ));
         }
@@ -866,7 +878,7 @@ impl SpaceBotAi {
         }
 
         if self.extend_timer > 0.0 {
-            return Some(self.extend_plan(profile, human_chasing));
+            return Some(self.extend_plan(profile, human_chasing, max_speed));
         }
 
         let t = target?;
@@ -885,21 +897,18 @@ impl SpaceBotAi {
             if self.turn_fight_timer > profile.stalemate_secs {
                 let secs = 2.5 + hash_unit_f32((self.seed as u32) ^ me.id as u32);
                 self.start_extend(me_pos, t_pos, secs);
-                return Some(self.extend_plan(profile, human_chasing));
+                return Some(self.extend_plan(profile, human_chasing, max_speed));
             }
             return None;
         }
 
         if t.character == KIND_TORPEDO {
-            let lead = v_add(
-                t_pos,
-                v_scale(self.target_vel, (dist / CARRIERS_MAX_SPEED).min(3.0)),
-            );
+            let lead = v_add(t_pos, v_scale(self.target_vel, (dist / max_speed).min(3.0)));
             let boost = dist > 150.0;
             return Some(CarrierPlan::steer(
                 v_norm(v_sub(lead, me_pos)),
                 if boost {
-                    CARRIERS_MAX_SPEED
+                    max_speed
                 } else {
                     profile.attack_speed
                 },
@@ -938,7 +947,7 @@ impl SpaceBotAi {
                 return Some(CarrierPlan::steer(
                     v_norm(to_wp),
                     if boost {
-                        CARRIERS_MAX_SPEED
+                        max_speed
                     } else {
                         profile.attack_speed
                     },
@@ -954,7 +963,7 @@ impl SpaceBotAi {
         };
         if effective_dist < extend_dist {
             self.start_extend(me_pos, t_pos, EXTEND_SECS);
-            return Some(self.extend_plan(profile, human_chasing));
+            return Some(self.extend_plan(profile, human_chasing, max_speed));
         }
         Some(CarrierPlan::steer(dir, profile.attack_speed, false))
     }
@@ -1143,6 +1152,7 @@ impl SpaceBotAi {
         snapshot_tick: u32,
         tick_hz: u16,
         profile: DifficultyProfile,
+        boost_speed: f32,
         map: &SpaceMap,
     ) -> f32 {
         let me_pos = [me.x, me.y, me.z];
@@ -1171,7 +1181,7 @@ impl SpaceBotAi {
 
         if let Some(prev) = self.prev_pos {
             let delta = v_sub(me_pos, prev);
-            let max_jump = RULE_MAX_SPEED * TELEPORT_SPEED_FACTOR * snap_dt.max(0.05);
+            let max_jump = boost_speed * TELEPORT_SPEED_FACTOR * snap_dt.max(0.05);
             if v_len(delta) > max_jump {
                 // Round resets (and missed dead snapshots) respawn alive ships straight back into
                 // their carrier hangar without a `!me.alive` frame; re-enter launch phase so the
@@ -1196,6 +1206,7 @@ impl SpaceBotAi {
         entities: &[DecodedEntity],
         snapshot_tick: u32,
         tick_hz: u16,
+        boost_speed: f32,
     ) -> Option<DecodedEntity> {
         let human = own_player_id.and_then(|owner| {
             entities
@@ -1226,7 +1237,6 @@ impl SpaceBotAi {
 
         if let Some(prev) = self.prev_human_pos {
             let delta = v_sub(h_pos, prev);
-            let boost_speed = CARRIERS_MAX_SPEED * CARRIERS_BOOST_MULTIPLIER;
             // Respawn or teleport jump: reset velocity instead of poisoning chase detection.
             if v_len(delta) > boost_speed * snap_dt * 1.5 {
                 self.human_vel = [0.0; 3];
@@ -1271,6 +1281,7 @@ impl SpaceBotAi {
         target: DecodedEntity,
         snapshot_tick: u32,
         tick_hz: u16,
+        boost_speed: f32,
     ) {
         let t_pos = [target.x, target.y, target.z];
         if self.tracked_target != Some(target.id) {
@@ -1307,7 +1318,7 @@ impl SpaceBotAi {
         let delta = v_sub(t_pos, prev);
         let d = v_len(delta);
         if d > 1e-3 {
-            let max_jump = RULE_MAX_SPEED * TELEPORT_SPEED_FACTOR * snap_dt.max(0.05) * 4.0;
+            let max_jump = boost_speed * TELEPORT_SPEED_FACTOR * snap_dt.max(0.05) * 4.0;
             if d > max_jump {
                 self.target_vel = [0.0; 3];
             } else {

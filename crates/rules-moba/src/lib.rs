@@ -13,6 +13,9 @@
 pub mod map;
 pub use map::{MobaMap, TeamPair, TowerSpawn};
 
+/// Panel metadata and default values for `[game]` in `server.toml`.
+pub const SETTINGS_TOML: &str = include_str!("../settings.toml");
+
 use std::collections::{BTreeMap, BinaryHeap};
 use std::sync::Arc;
 
@@ -109,22 +112,15 @@ impl std::fmt::Display for MobaEvent {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum AbilityStatus {
-    #[default]
     None,
-    Stun {
-        duration: f32,
-    },
-    Slow {
-        duration: f32,
-        factor: f32,
-    },
+    Stun { duration: f32 },
+    Slow { duration: f32, factor: f32 },
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AbilityEffect {
-    #[default]
     Damage,
     Blink,
 }
@@ -138,9 +134,7 @@ pub struct AbilitySpec {
     pub aoe_radius: f32,
     pub damage: f32,
     pub mana_cost: f32,
-    #[serde(default)]
     pub status: AbilityStatus,
-    #[serde(default)]
     pub effect: AbilityEffect,
 }
 
@@ -152,9 +146,7 @@ pub struct ItemSpec {
     pub bonus_hp: f32,
     pub bonus_damage: f32,
     pub bonus_speed: f32,
-    #[serde(default)]
     pub bonus_mana: f32,
-    #[serde(default)]
     pub cdr_pct: f32,
 }
 
@@ -267,49 +259,13 @@ impl NavGraph {
     }
 }
 
-fn default_hero_damage() -> f32 {
-    55.0
-}
-
-fn default_starting_gold() -> u32 {
-    500
-}
-
-fn default_core_hp() -> f32 {
-    3000.0
-}
-
-fn default_rematch_secs() -> f32 {
-    8.0
-}
-
-fn reject_moved_map_half_extent<'de, D>(d: D) -> Result<(), D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let _ = serde::de::IgnoredAny::deserialize(d)?;
-    Err(serde::de::Error::custom(
-        "map_half_extent: moved to the map file",
-    ))
-}
-
-fn reject_moved_nav<'de, D>(d: D) -> Result<(), D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let _ = serde::de::IgnoredAny::deserialize(d)?;
-    Err(serde::de::Error::custom("nav: moved to the map file"))
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MobaConfig {
     pub hero_base_hp: f32,
     pub hero_base_mana: f32,
     pub hero_mana_regen: f32,
     pub hero_base_speed: f32,
-    #[serde(default = "default_hero_damage", alias = "hero_attack_damage")]
     pub hero_base_damage: f32,
-    #[serde(default = "default_starting_gold")]
     pub starting_gold: u32,
     pub hero_attack_range: f32,
     pub hero_attack_cooldown: f32,
@@ -329,23 +285,15 @@ pub struct MobaConfig {
     pub tower_range: f32,
     pub tower_cooldown: f32,
     pub tower_vision_radius: f32,
-    #[serde(default = "default_core_hp")]
     pub core_hp: f32,
-    #[serde(default = "default_rematch_secs")]
     pub rematch_delay_secs: f32,
     pub avoidance_radius: f32,
+    #[serde(skip, default = "builtin_abilities")]
     pub abilities: Vec<AbilitySpec>,
+    #[serde(skip, default = "builtin_items")]
     pub items: Vec<ItemSpec>,
     #[serde(skip)]
     pub map: Option<Arc<MobaMap>>,
-    #[serde(
-        default,
-        skip_serializing,
-        deserialize_with = "reject_moved_map_half_extent"
-    )]
-    map_half_extent: (),
-    #[serde(default, skip_serializing, deserialize_with = "reject_moved_nav")]
-    nav: (),
 }
 
 impl Schema for MobaConfig {}
@@ -355,14 +303,20 @@ pub const MAX_BOUNTY: u32 = 100_000;
 pub const MAX_NAV_EDGES: usize = 16_384;
 
 impl MobaConfig {
-    /// Returns the default MOBA config with the `maps/three-lane.toml` fixture loaded.
+    /// Returns the MOBA config built from `SETTINGS_TOML` with the `maps/three-lane.toml` fixture loaded.
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn test_fixture() -> Self {
-        Self {
-            map: Some(Arc::new(MobaMap::test_fixture())),
-            ..Self::default()
-        }
+        let settings =
+            config::settings::parse(SETTINGS_TOML).expect("valid rules-moba settings.toml");
+        let table = config::settings::defaults_table(&settings);
+        let mut cfg: Self = toml::Value::Table(table)
+            .try_into()
+            .expect("rules-moba settings.toml defaults deserialize into MobaConfig");
+        cfg.map = Some(Arc::new(MobaMap::test_fixture()));
+        cfg.validate()
+            .expect("rules-moba test_fixture must pass validate()");
+        cfg
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -486,132 +440,101 @@ fn check_non_negative(name: &str, v: f32) -> Result<(), String> {
     }
 }
 
-impl Default for MobaConfig {
-    fn default() -> Self {
-        Self {
-            hero_base_hp: 600.0,
-            hero_base_mana: 300.0,
-            hero_mana_regen: 6.0,
-            hero_base_speed: 6.5,
-            hero_base_damage: default_hero_damage(),
-            starting_gold: default_starting_gold(),
-            hero_attack_range: 6.0,
-            hero_attack_cooldown: 0.9,
-            hero_vision_radius: 18.0,
-            minion_hp: 180.0,
-            minion_damage: 14.0,
-            minion_speed: 4.5,
-            minion_vision_radius: 10.0,
-            minion_gold_bounty: 25,
-            minion_xp_bounty: 40,
-            hero_gold_bounty: 300,
-            hero_xp_bounty: 200,
-            wave_interval_secs: 30.0,
-            minions_per_lane: 4,
-            tower_hp: 1500.0,
-            tower_damage: 90.0,
-            tower_range: 12.0,
-            tower_cooldown: 1.0,
-            tower_vision_radius: 16.0,
-            core_hp: default_core_hp(),
-            rematch_delay_secs: default_rematch_secs(),
-            avoidance_radius: 1.2,
-            abilities: vec![
-                AbilitySpec {
-                    name: "Arcane Bolt".into(),
-                    cooldown_secs: 4.0,
-                    cast_time_secs: 0.15,
-                    range: 14.0,
-                    aoe_radius: 3.5,
-                    damage: 110.0,
-                    mana_cost: 45.0,
-                    status: AbilityStatus::Slow {
-                        duration: 2.0,
-                        factor: 0.6,
-                    },
-                    effect: AbilityEffect::Damage,
-                },
-                AbilitySpec {
-                    name: "Shockwave".into(),
-                    cooldown_secs: 10.0,
-                    cast_time_secs: 0.25,
-                    range: 10.0,
-                    aoe_radius: 5.0,
-                    damage: 140.0,
-                    mana_cost: 80.0,
-                    status: AbilityStatus::Stun { duration: 1.2 },
-                    effect: AbilityEffect::Damage,
-                },
-                AbilitySpec {
-                    name: "Phase Step".into(),
-                    cooldown_secs: 12.0,
-                    cast_time_secs: 0.05,
-                    range: 9.0,
-                    aoe_radius: 0.0,
-                    damage: 0.0,
-                    mana_cost: 60.0,
-                    status: AbilityStatus::None,
-                    effect: AbilityEffect::Blink,
-                },
-                AbilitySpec {
-                    name: "Astral Meteor".into(),
-                    cooldown_secs: 35.0,
-                    cast_time_secs: 0.45,
-                    range: 16.0,
-                    aoe_radius: 6.5,
-                    damage: 280.0,
-                    mana_cost: 120.0,
-                    status: AbilityStatus::Stun { duration: 1.5 },
-                    effect: AbilityEffect::Damage,
-                },
-            ],
-            items: vec![
-                ItemSpec {
-                    id: 1,
-                    name: "Iron Blade".into(),
-                    cost: 350,
-                    bonus_hp: 0.0,
-                    bonus_damage: 20.0,
-                    bonus_speed: 0.0,
-                    bonus_mana: 0.0,
-                    cdr_pct: 0.0,
-                },
-                ItemSpec {
-                    id: 2,
-                    name: "Swift Boots".into(),
-                    cost: 300,
-                    bonus_hp: 50.0,
-                    bonus_damage: 0.0,
-                    bonus_speed: 1.2,
-                    bonus_mana: 0.0,
-                    cdr_pct: 0.0,
-                },
-                ItemSpec {
-                    id: 3,
-                    name: "Sapphire Tome".into(),
-                    cost: 400,
-                    bonus_hp: 0.0,
-                    bonus_damage: 0.0,
-                    bonus_speed: 0.0,
-                    bonus_mana: 150.0,
-                    cdr_pct: 0.15,
-                },
-                ItemSpec {
-                    id: 4,
-                    name: "Aegis Bulwark".into(),
-                    cost: 450,
-                    bonus_hp: 220.0,
-                    bonus_damage: 10.0,
-                    bonus_speed: 0.0,
-                    bonus_mana: 0.0,
-                    cdr_pct: 0.0,
-                },
-            ],
-            map: None,
-            map_half_extent: (),
-            nav: (),
-        }
-    }
+fn builtin_abilities() -> Vec<AbilitySpec> {
+    vec![
+        AbilitySpec {
+            name: "Arcane Bolt".into(),
+            cooldown_secs: 4.0,
+            cast_time_secs: 0.15,
+            range: 14.0,
+            aoe_radius: 3.5,
+            damage: 110.0,
+            mana_cost: 45.0,
+            status: AbilityStatus::Slow {
+                duration: 2.0,
+                factor: 0.6,
+            },
+            effect: AbilityEffect::Damage,
+        },
+        AbilitySpec {
+            name: "Shockwave".into(),
+            cooldown_secs: 10.0,
+            cast_time_secs: 0.25,
+            range: 10.0,
+            aoe_radius: 5.0,
+            damage: 140.0,
+            mana_cost: 80.0,
+            status: AbilityStatus::Stun { duration: 1.2 },
+            effect: AbilityEffect::Damage,
+        },
+        AbilitySpec {
+            name: "Phase Step".into(),
+            cooldown_secs: 12.0,
+            cast_time_secs: 0.05,
+            range: 9.0,
+            aoe_radius: 0.0,
+            damage: 0.0,
+            mana_cost: 60.0,
+            status: AbilityStatus::None,
+            effect: AbilityEffect::Blink,
+        },
+        AbilitySpec {
+            name: "Astral Meteor".into(),
+            cooldown_secs: 35.0,
+            cast_time_secs: 0.45,
+            range: 16.0,
+            aoe_radius: 6.5,
+            damage: 280.0,
+            mana_cost: 120.0,
+            status: AbilityStatus::Stun { duration: 1.5 },
+            effect: AbilityEffect::Damage,
+        },
+    ]
+}
+
+fn builtin_items() -> Vec<ItemSpec> {
+    vec![
+        ItemSpec {
+            id: 1,
+            name: "Iron Blade".into(),
+            cost: 350,
+            bonus_hp: 0.0,
+            bonus_damage: 20.0,
+            bonus_speed: 0.0,
+            bonus_mana: 0.0,
+            cdr_pct: 0.0,
+        },
+        ItemSpec {
+            id: 2,
+            name: "Swift Boots".into(),
+            cost: 300,
+            bonus_hp: 50.0,
+            bonus_damage: 0.0,
+            bonus_speed: 1.2,
+            bonus_mana: 0.0,
+            cdr_pct: 0.0,
+        },
+        ItemSpec {
+            id: 3,
+            name: "Sapphire Tome".into(),
+            cost: 400,
+            bonus_hp: 0.0,
+            bonus_damage: 0.0,
+            bonus_speed: 0.0,
+            bonus_mana: 150.0,
+            cdr_pct: 0.15,
+        },
+        ItemSpec {
+            id: 4,
+            name: "Aegis Bulwark".into(),
+            cost: 450,
+            bonus_hp: 220.0,
+            bonus_damage: 10.0,
+            bonus_speed: 0.0,
+            bonus_mana: 0.0,
+            cdr_pct: 0.0,
+        },
+    ]
 }
 
 #[repr(u8)]
@@ -2400,11 +2323,12 @@ mod tests {
     }
 
     #[test]
-    fn config_validate_default_and_invalid_cases() {
-        assert_eq!(
-            MobaConfig::default().validate().unwrap_err(),
-            "map: missing"
-        );
+    fn config_validate_fixture_and_invalid_cases() {
+        let missing_map = MobaConfig {
+            map: None,
+            ..MobaConfig::test_fixture()
+        };
+        assert_eq!(missing_map.validate().unwrap_err(), "map: missing");
         assert!(MobaConfig::test_fixture().validate().is_ok());
 
         let mut cfg = MobaConfig::test_fixture();
@@ -2420,30 +2344,12 @@ mod tests {
     }
 
     #[test]
-    fn config_rejects_moved_map_keys() {
-        let base_toml = toml::to_string(&MobaConfig::default()).expect("serialize default");
-        let with_extent = format!("map_half_extent = 60.0\n{base_toml}");
-        let err = toml::from_str::<MobaConfig>(&with_extent)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            err.contains("map_half_extent: moved to the map file"),
-            "unexpected err: {err}"
-        );
-
-        let with_nav = format!("{base_toml}\n[nav]\nnodes = []\nedges = []\n");
-        let err = toml::from_str::<MobaConfig>(&with_nav)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            err.contains("nav: moved to the map file"),
-            "unexpected err: {err}"
-        );
-    }
-
-    #[test]
     fn sim_without_map_is_safe_noop() {
-        let mut sim = Sim::<MobaRules>::new(&MapData::default(), MobaConfig::default(), 1, 30);
+        let cfg = MobaConfig {
+            map: None,
+            ..MobaConfig::test_fixture()
+        };
+        let mut sim = Sim::<MobaRules>::new(&MapData::default(), cfg, 1, 30);
         sim.join(PlayerId(1), &JoinData::default());
         sim.tick(BTreeMap::from([(
             PlayerId(1),
@@ -2501,6 +2407,127 @@ mod tests {
         ] {
             let err = cfg.validate().unwrap_err();
             assert!(err.contains(field), "unexpected err for {field}: {err}");
+        }
+    }
+
+    fn collect_scalar_leaf_paths(
+        val: &toml::Value,
+        prefix: &str,
+        out: &mut std::collections::BTreeSet<String>,
+    ) {
+        match val {
+            toml::Value::Table(t) => {
+                for (k, v) in t {
+                    let next = if prefix.is_empty() {
+                        k.clone()
+                    } else {
+                        format!("{prefix}.{k}")
+                    };
+                    collect_scalar_leaf_paths(v, &next, out);
+                }
+            }
+            toml::Value::Integer(_)
+            | toml::Value::Float(_)
+            | toml::Value::Boolean(_)
+            | toml::Value::String(_) => {
+                out.insert(prefix.to_owned());
+            }
+            other => panic!("unexpected non-scalar serialized field at '{prefix}': {other:?}"),
+        }
+    }
+
+    fn set_nested(table: &mut toml::Table, path: &str, value: toml::Value) {
+        let mut parts = path.split('.');
+        let mut cur = table;
+        let Some(mut seg) = parts.next() else {
+            return;
+        };
+        for next in parts {
+            let sub = cur
+                .entry(seg.to_owned())
+                .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+                .as_table_mut()
+                .expect("nested table");
+            cur = sub;
+            seg = next;
+        }
+        cur.insert(seg.to_owned(), value);
+    }
+
+    #[test]
+    fn settings_toml_covers_all_scalar_leaves_and_round_trips() {
+        let settings = config::settings::parse(SETTINGS_TOML).expect("parse settings.toml");
+        let setting_paths: std::collections::BTreeSet<String> =
+            settings.iter().map(|s| s.path.clone()).collect();
+        assert_eq!(settings.len(), setting_paths.len());
+
+        let serialized =
+            toml::Value::try_from(MobaConfig::test_fixture()).expect("serialize test_fixture");
+        let mut config_paths = std::collections::BTreeSet::new();
+        collect_scalar_leaf_paths(&serialized, "", &mut config_paths);
+        assert_eq!(setting_paths, config_paths);
+
+        let defaults = config::settings::defaults_table(&settings);
+        let checked = config::settings::check(&settings, &defaults).expect("check defaults");
+        assert!(
+            checked.unknown.is_empty(),
+            "unexpected unknown keys: {:?}",
+            checked.unknown
+        );
+
+        let basic: Vec<&str> = settings
+            .iter()
+            .filter(|s| s.level == config::settings::Level::Basic)
+            .map(|s| s.path.as_str())
+            .collect();
+        assert_eq!(
+            basic,
+            vec![
+                "starting_gold",
+                "wave_interval_secs",
+                "minions_per_lane",
+                "core_hp",
+                "rematch_delay_secs",
+            ]
+        );
+    }
+
+    #[test]
+    fn settings_toml_numeric_bounds_validate() {
+        let settings = config::settings::parse(SETTINGS_TOML).expect("parse settings.toml");
+        let defaults = config::settings::defaults_table(&settings);
+        let map = Arc::new(MobaMap::test_fixture());
+
+        for s in &settings {
+            let (Some(min), Some(max)) = (s.min, s.max) else {
+                continue;
+            };
+            let is_int = matches!(s.default, toml::Value::Integer(_));
+            for (bound_name, bound_val) in [("min", min), ("max", max)] {
+                let mut table = defaults.clone();
+                let val = if is_int {
+                    toml::Value::Integer(bound_val as i64)
+                } else {
+                    toml::Value::Float(bound_val)
+                };
+                set_nested(&mut table, &s.path, val);
+                let checked = config::settings::check(&settings, &table).unwrap_or_else(|e| {
+                    panic!("{} {bound_name}={bound_val} failed check: {e}", s.path)
+                });
+                assert!(checked.unknown.is_empty());
+                let mut cfg: MobaConfig = toml::Value::Table(checked.table)
+                    .try_into()
+                    .unwrap_or_else(|e| {
+                        panic!(
+                            "{} {bound_name}={bound_val} failed deserialize: {e}",
+                            s.path
+                        )
+                    });
+                cfg.map = Some(Arc::clone(&map));
+                cfg.validate().unwrap_or_else(|e| {
+                    panic!("{} {bound_name}={bound_val} failed validate: {e}", s.path)
+                });
+            }
         }
     }
 }

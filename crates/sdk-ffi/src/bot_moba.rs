@@ -286,7 +286,6 @@ mod tests {
     use super::*;
     use crate::genre::BasicInput;
     use std::collections::BTreeMap;
-    use std::sync::Arc;
 
     const THREE_LANE_TOML: &str = include_str!("../../../maps/three-lane.toml");
 
@@ -295,9 +294,7 @@ mod tests {
     }
 
     fn test_moba_config() -> rules_moba::MobaConfig {
-        let mut cfg = rules_moba::MobaConfig::default();
-        cfg.map = Some(Arc::new(test_moba_map()));
-        cfg
+        rules_moba::MobaConfig::test_fixture()
     }
 
     fn make_hero_entity(owner: u32, team: u8, x: f32, z: f32, hp: f32, mana: f32) -> DecodedEntity {

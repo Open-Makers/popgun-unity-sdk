@@ -33,6 +33,9 @@ pub use crate::chunks::{
 };
 pub use crate::map::{GENERATOR_VERSION, SurvivalMap};
 
+/// Embedded Survival settings schema (`settings.toml`): defaults + control-panel metadata.
+pub const SETTINGS_TOML: &str = include_str!("../settings.toml");
+
 pub const BTN_JUMP: u8 = 1 << 0;
 
 pub const ENTITY_PLAYER: u8 = 0;
@@ -202,21 +205,48 @@ pub struct RecipeSpec {
     pub inputs: Vec<(u8, u32)>,
     pub output_block: u8,
     pub output_count: u32,
-    #[serde(default)]
     pub requires_workbench: bool,
 }
 
+mod u64_text {
+    use serde::{Deserialize, Deserializer, Serializer, de};
+
+    pub fn serialize<S: Serializer>(value: &u64, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&value.to_string())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Repr {
+            Text(String),
+            Int(u64),
+        }
+
+        match Repr::deserialize(deserializer)? {
+            Repr::Text(s) => {
+                let trimmed = s.trim();
+                if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(de::Error::custom(format!(
+                        "expected non-negative decimal integer string, got {s:?}"
+                    )));
+                }
+                trimmed.parse::<u64>().map_err(de::Error::custom)
+            }
+            Repr::Int(n) => Ok(n),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct SurvivalConfig {
+    #[serde(with = "u64_text")]
     pub world_seed: u64,
     /// Legacy alias kept for config compatibility; initial & dynamic streaming uses `view_radius_chunks`.
     pub world_radius_chunks: i32,
     /// Chebyshev chunk radius streamed around each player (clamped to `1..=6`).
-    #[serde(default = "default_view_radius_chunks")]
     pub view_radius_chunks: i32,
     /// Maximum unseen `ChunkSnapshot` messages enqueued per player per tick (clamped to `1..=8`).
-    #[serde(default = "default_max_chunks_per_tick")]
     pub max_chunks_per_tick: usize,
     pub move_speed: f32,
     pub jump_speed: f32,
@@ -226,18 +256,11 @@ pub struct SurvivalConfig {
     pub max_support_distance: u8,
     pub max_hp: f32,
     pub max_stamina: f32,
+    #[serde(skip, default = "builtin_recipes")]
     pub recipes: Vec<RecipeSpec>,
     /// Loaded island generator preset; populated by the server boot path from `--map <path>`.
     #[serde(skip)]
     pub map: Option<Arc<SurvivalMap>>,
-}
-
-const fn default_view_radius_chunks() -> i32 {
-    5
-}
-
-const fn default_max_chunks_per_tick() -> usize {
-    6
 }
 
 impl Schema for SurvivalConfig {}
@@ -266,10 +289,15 @@ fn check_positive(name: &str, v: f32) -> Result<(), String> {
 impl SurvivalConfig {
     #[cfg(any(test, feature = "test-support"))]
     pub fn test_fixture() -> Self {
-        Self {
-            map: Some(SurvivalMap::test_fixture()),
-            ..Self::default()
-        }
+        let schema = config::settings::parse(SETTINGS_TOML).expect("parse survival settings.toml");
+        let defaults = config::settings::defaults_table(&schema);
+        let mut cfg: Self = toml::Value::Table(defaults)
+            .try_into()
+            .expect("deserialize SurvivalConfig from settings.toml defaults");
+        cfg.map = Some(SurvivalMap::test_fixture());
+        cfg.validate()
+            .expect("validate SurvivalConfig test fixture");
+        cfg
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -345,121 +373,105 @@ impl SurvivalConfig {
     }
 }
 
-impl Default for SurvivalConfig {
-    fn default() -> Self {
-        Self {
-            world_seed: 0x504f_5047_554e_0001,
-            world_radius_chunks: 1,
-            view_radius_chunks: default_view_radius_chunks(),
-            max_chunks_per_tick: default_max_chunks_per_tick(),
-            move_speed: 6.0,
-            jump_speed: 6.5,
-            gravity: 18.0,
-            reach_distance: 6.0,
-            max_support_distance: 4,
-            max_hp: 100.0,
-            max_stamina: 100.0,
-            map: None,
-            recipes: vec![
-                RecipeSpec {
-                    id: 0,
-                    name: "timber_wall".into(),
-                    inputs: vec![(BlockId::WOOD.0, 2)],
-                    output_block: BlockId::WALL.0,
-                    output_count: 1,
-                    requires_workbench: false,
-                },
-                RecipeSpec {
-                    id: 1,
-                    name: "workbench".into(),
-                    inputs: vec![(BlockId::WOOD.0, 4), (BlockId::STONE.0, 2)],
-                    output_block: BlockId::WORKBENCH.0,
-                    output_count: 1,
-                    requires_workbench: false,
-                },
-                RecipeSpec {
-                    id: 2,
-                    name: "planks".into(),
-                    inputs: vec![(BlockId::WOOD.0, 1)],
-                    output_block: BlockId::PLANKS.0,
-                    output_count: 4,
-                    requires_workbench: false,
-                },
-                RecipeSpec {
-                    id: 3,
-                    name: "torch".into(),
-                    inputs: vec![(BlockId::WOOD.0, 1), (BlockId::ORE.0, 1)],
-                    output_block: BlockId::TORCH.0,
-                    output_count: 4,
-                    requires_workbench: false,
-                },
-                RecipeSpec {
-                    id: 4,
-                    name: "palm_thatch".into(),
-                    inputs: vec![(BlockId::LEAVES.0, 2), (BlockId::WOOD.0, 1)],
-                    output_block: BlockId::THATCH.0,
-                    output_count: 4,
-                    requires_workbench: false,
-                },
-                RecipeSpec {
-                    id: 5,
-                    name: "canvas_sail".into(),
-                    inputs: vec![(BlockId::PLANKS.0, 2), (BlockId::LEAVES.0, 2)],
-                    output_block: BlockId::SAIL.0,
-                    output_count: 2,
-                    requires_workbench: true,
-                },
-                RecipeSpec {
-                    id: 6,
-                    name: "deck_cannon".into(),
-                    inputs: vec![(BlockId::STONE.0, 2), (BlockId::ORE.0, 3)],
-                    output_block: BlockId::CANNON.0,
-                    output_count: 1,
-                    requires_workbench: true,
-                },
-                RecipeSpec {
-                    id: 7,
-                    name: "salvage_tool".into(),
-                    inputs: vec![(BlockId::WOOD.0, 2), (BlockId::STONE.0, 2)],
-                    output_block: ITEM_TOOL,
-                    output_count: 1,
-                    requires_workbench: false,
-                },
-                RecipeSpec {
-                    id: 10,
-                    name: "salvage_shovel".into(),
-                    inputs: vec![(BlockId::WOOD.0, 2), (BlockId::STONE.0, 1)],
-                    output_block: ITEM_SHOVEL,
-                    output_count: 1,
-                    requires_workbench: false,
-                },
-                RecipeSpec {
-                    id: 11,
-                    name: "salvage_pickaxe".into(),
-                    inputs: vec![(BlockId::WOOD.0, 3)],
-                    output_block: ITEM_PICKAXE,
-                    output_count: 1,
-                    requires_workbench: false,
-                },
-                RecipeSpec {
-                    id: 8,
-                    name: "boarding_cutlass".into(),
-                    inputs: vec![(BlockId::WOOD.0, 1), (BlockId::ORE.0, 2)],
-                    output_block: ITEM_CUTLASS,
-                    output_count: 1,
-                    requires_workbench: true,
-                },
-                RecipeSpec {
-                    id: 9,
-                    name: "flintlock_pistol".into(),
-                    inputs: vec![(BlockId::PLANKS.0, 2), (BlockId::ORE.0, 3)],
-                    output_block: ITEM_FLINTLOCK,
-                    output_count: 1,
-                    requires_workbench: true,
-                },
-            ],
-        }
-    }
+fn builtin_recipes() -> Vec<RecipeSpec> {
+    vec![
+        RecipeSpec {
+            id: 0,
+            name: "timber_wall".into(),
+            inputs: vec![(BlockId::WOOD.0, 2)],
+            output_block: BlockId::WALL.0,
+            output_count: 1,
+            requires_workbench: false,
+        },
+        RecipeSpec {
+            id: 1,
+            name: "workbench".into(),
+            inputs: vec![(BlockId::WOOD.0, 4), (BlockId::STONE.0, 2)],
+            output_block: BlockId::WORKBENCH.0,
+            output_count: 1,
+            requires_workbench: false,
+        },
+        RecipeSpec {
+            id: 2,
+            name: "planks".into(),
+            inputs: vec![(BlockId::WOOD.0, 1)],
+            output_block: BlockId::PLANKS.0,
+            output_count: 4,
+            requires_workbench: false,
+        },
+        RecipeSpec {
+            id: 3,
+            name: "torch".into(),
+            inputs: vec![(BlockId::WOOD.0, 1), (BlockId::ORE.0, 1)],
+            output_block: BlockId::TORCH.0,
+            output_count: 4,
+            requires_workbench: false,
+        },
+        RecipeSpec {
+            id: 4,
+            name: "palm_thatch".into(),
+            inputs: vec![(BlockId::LEAVES.0, 2), (BlockId::WOOD.0, 1)],
+            output_block: BlockId::THATCH.0,
+            output_count: 4,
+            requires_workbench: false,
+        },
+        RecipeSpec {
+            id: 5,
+            name: "canvas_sail".into(),
+            inputs: vec![(BlockId::PLANKS.0, 2), (BlockId::LEAVES.0, 2)],
+            output_block: BlockId::SAIL.0,
+            output_count: 2,
+            requires_workbench: true,
+        },
+        RecipeSpec {
+            id: 6,
+            name: "deck_cannon".into(),
+            inputs: vec![(BlockId::STONE.0, 2), (BlockId::ORE.0, 3)],
+            output_block: BlockId::CANNON.0,
+            output_count: 1,
+            requires_workbench: true,
+        },
+        RecipeSpec {
+            id: 7,
+            name: "salvage_tool".into(),
+            inputs: vec![(BlockId::WOOD.0, 2), (BlockId::STONE.0, 2)],
+            output_block: ITEM_TOOL,
+            output_count: 1,
+            requires_workbench: false,
+        },
+        RecipeSpec {
+            id: 10,
+            name: "salvage_shovel".into(),
+            inputs: vec![(BlockId::WOOD.0, 2), (BlockId::STONE.0, 1)],
+            output_block: ITEM_SHOVEL,
+            output_count: 1,
+            requires_workbench: false,
+        },
+        RecipeSpec {
+            id: 11,
+            name: "salvage_pickaxe".into(),
+            inputs: vec![(BlockId::WOOD.0, 3)],
+            output_block: ITEM_PICKAXE,
+            output_count: 1,
+            requires_workbench: false,
+        },
+        RecipeSpec {
+            id: 8,
+            name: "boarding_cutlass".into(),
+            inputs: vec![(BlockId::WOOD.0, 1), (BlockId::ORE.0, 2)],
+            output_block: ITEM_CUTLASS,
+            output_count: 1,
+            requires_workbench: true,
+        },
+        RecipeSpec {
+            id: 9,
+            name: "flintlock_pistol".into(),
+            inputs: vec![(BlockId::PLANKS.0, 2), (BlockId::ORE.0, 3)],
+            output_block: ITEM_FLINTLOCK,
+            output_count: 1,
+            requires_workbench: true,
+        },
+    ]
 }
 
 /// Salvage shovel and pickaxe item ids (inventory-only, unused by the shared chunk module).
@@ -3634,8 +3646,11 @@ mod tests {
         ));
 
         // Missing map -> hard error on restore.
-        let mut sim_no_map =
-            Sim::<SurvivalRules>::new(&MapData::default(), SurvivalConfig::default(), 7, 20);
+        let no_map_cfg = SurvivalConfig {
+            map: None,
+            ..SurvivalConfig::test_fixture()
+        };
+        let mut sim_no_map = Sim::<SurvivalRules>::new(&MapData::default(), no_map_cfg, 7, 20);
         assert!(matches!(
             sim_no_map.state.restore_from_bytes(&bytes),
             Err(ChunkError::MissingMap)
@@ -4436,8 +4451,12 @@ mod tests {
     }
 
     #[test]
-    fn config_validate_default_and_invalid_cases() {
-        let missing = SurvivalConfig::default().validate().unwrap_err();
+    fn config_validate_fixture_and_invalid_cases() {
+        let missing_cfg = SurvivalConfig {
+            map: None,
+            ..SurvivalConfig::test_fixture()
+        };
+        let missing = missing_cfg.validate().unwrap_err();
         assert!(
             missing.contains("map: missing"),
             "unexpected err: {missing}"
@@ -4445,8 +4464,7 @@ mod tests {
         assert!(SurvivalConfig::test_fixture().validate().is_ok());
 
         // Sim with map: None must be a safe no-op (never panic).
-        let mut noop =
-            Sim::<SurvivalRules>::new(&MapData::default(), SurvivalConfig::default(), 7, 20);
+        let mut noop = Sim::<SurvivalRules>::new(&MapData::default(), missing_cfg, 7, 20);
         noop.join(PlayerId(1), &JoinData { name: "x".into() });
         noop.tick(BTreeMap::new());
 
@@ -4517,7 +4535,7 @@ mod tests {
         // Player & NPC/animal spawn parity
         let cfg = SurvivalConfig {
             map: Some(map.clone()),
-            ..SurvivalConfig::default()
+            ..SurvivalConfig::test_fixture()
         };
         let mut sim = Sim::<SurvivalRules>::new(&MapData::default(), cfg, 42, 20);
         let p1 = PlayerId(1);
@@ -4561,5 +4579,123 @@ mod tests {
             elapsed_64.as_secs_f64() * 1000.0,
             map.content_hash()
         );
+    }
+
+    #[test]
+    fn settings_toml_covers_config_and_roundtrips() {
+        let settings =
+            config::settings::parse(SETTINGS_TOML).expect("parse survival settings.toml");
+        let cfg = SurvivalConfig::test_fixture();
+        let toml::Value::Table(serialized) =
+            toml::Value::try_from(&cfg).expect("serialize SurvivalConfig to toml::Value")
+        else {
+            panic!("expected TOML table");
+        };
+
+        let setting_paths: std::collections::BTreeSet<String> =
+            settings.iter().map(|s| s.path.clone()).collect();
+        assert_eq!(settings.len(), setting_paths.len());
+        let config_paths: std::collections::BTreeSet<String> = serialized.keys().cloned().collect();
+        assert_eq!(setting_paths, config_paths);
+
+        let checked =
+            config::settings::check(&settings, &serialized).expect("settings.toml coverage check");
+        assert!(
+            checked.unknown.is_empty(),
+            "unexpected unknown keys: {:?}",
+            checked.unknown
+        );
+
+        let basic: Vec<&str> = settings
+            .iter()
+            .filter(|s| s.level == config::settings::Level::Basic)
+            .map(|s| s.path.as_str())
+            .collect();
+        assert_eq!(
+            basic,
+            vec!["world_seed", "world_radius_chunks", "max_hp", "max_stamina"]
+        );
+
+        let rendered = toml::to_string_pretty(&cfg).expect("render SurvivalConfig");
+        assert!(
+            rendered.contains("world_seed = \"5786932313498451969\""),
+            "expected world_seed serialized as decimal string, got:\n{rendered}"
+        );
+        let mut parsed: SurvivalConfig = toml::from_str(&rendered).expect("re-parse");
+        parsed.map = cfg.map.clone();
+        assert_eq!(parsed, cfg);
+    }
+
+    #[test]
+    fn world_seed_serde_accepts_string_and_nonneg_int_and_rejects_bad() {
+        let settings =
+            config::settings::parse(SETTINGS_TOML).expect("parse survival settings.toml");
+        let base_toml = toml::to_string(&config::settings::defaults_table(&settings))
+            .expect("serialize defaults table");
+        let rest: String = base_toml
+            .lines()
+            .filter(|l| !l.starts_with("world_seed = "))
+            .map(|l| format!("{l}\n"))
+            .collect();
+
+        let from_str: SurvivalConfig =
+            toml::from_str(&format!("world_seed = \"18446744073709551615\"\n{rest}"))
+                .expect("u64::MAX string");
+        assert_eq!(from_str.world_seed, u64::MAX);
+
+        let from_int: SurvivalConfig =
+            toml::from_str(&format!("world_seed = 42\n{rest}")).expect("non-negative TOML integer");
+        assert_eq!(from_int.world_seed, 42);
+
+        assert!(toml::from_str::<SurvivalConfig>(&format!("world_seed = -1\n{rest}")).is_err());
+        assert!(
+            toml::from_str::<SurvivalConfig>(&format!("world_seed = \"+42\"\n{rest}")).is_err()
+        );
+        assert!(
+            toml::from_str::<SurvivalConfig>(&format!("world_seed = \"abc\"\n{rest}")).is_err()
+        );
+        assert!(
+            toml::from_str::<SurvivalConfig>(&format!(
+                "world_seed = \"18446744073709551616\"\n{rest}"
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn settings_toml_numeric_bounds_pass_validate() {
+        let settings =
+            config::settings::parse(SETTINGS_TOML).expect("parse survival settings.toml");
+        let base_defaults = config::settings::defaults_table(&settings);
+        let map = SurvivalMap::test_fixture();
+
+        for s in &settings {
+            let (Some(min), Some(max)) = (s.min, s.max) else {
+                continue;
+            };
+            let is_int = matches!(s.default, toml::Value::Integer(_));
+            for (bound_name, bound_val) in [("min", min), ("max", max)] {
+                let mut table = base_defaults.clone();
+                let val = if is_int {
+                    toml::Value::Integer(bound_val as i64)
+                } else {
+                    toml::Value::Float(bound_val)
+                };
+                table.insert(s.path.clone(), val);
+                let checked = config::settings::check(&settings, &table).unwrap_or_else(|e| {
+                    panic!("{} {bound_name}={bound_val} failed check: {e}", s.path)
+                });
+                assert!(checked.unknown.is_empty());
+                let mut cfg: SurvivalConfig = toml::Value::Table(checked.table)
+                    .try_into()
+                    .unwrap_or_else(|e| {
+                        panic!("deserialize {} at {bound_name}={bound_val}: {e}", s.path)
+                    });
+                cfg.map = Some(map.clone());
+                cfg.validate().unwrap_or_else(|e| {
+                    panic!("validate {} at {bound_name}={bound_val}: {e}", s.path)
+                });
+            }
+        }
     }
 }

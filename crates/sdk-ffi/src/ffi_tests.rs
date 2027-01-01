@@ -338,9 +338,7 @@ fn test_moba_map() -> rules_moba::MobaMap {
 
 #[cfg(feature = "genre-moba")]
 fn test_moba_config() -> rules_moba::MobaConfig {
-    let mut cfg = rules_moba::MobaConfig::default();
-    cfg.map = Some(std::sync::Arc::new(test_moba_map()));
-    cfg
+    rules_moba::MobaConfig::test_fixture()
 }
 
 #[cfg(feature = "genre-moba")]

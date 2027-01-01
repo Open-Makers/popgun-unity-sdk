@@ -3,7 +3,6 @@ use crate::session::axis_to_i8;
 
 pub(crate) const MAX_EST_SPEED: f32 = 400.0;
 pub(crate) const TELEPORT_SPEED_FACTOR: f32 = 1.6;
-pub(crate) const RULE_MAX_SPEED: f32 = 250.0;
 pub(crate) const MIN_CMD_SPEED: f32 = 40.0;
 const SEPARATION_RADIUS: f32 = 30.0;
 const ARENA_SOFT_ALTITUDE: f32 = 90.0;
@@ -538,11 +537,6 @@ pub(crate) fn compute_obstacle_avoidance(
         }
     }
     v_clamp_len(push, 1.8)
-}
-
-#[cfg(test)]
-pub fn velocity_to_thrust(desired_vel: [f32; 3]) -> (i8, i8, i8) {
-    velocity_to_thrust_at(desired_vel, RULE_MAX_SPEED)
 }
 
 pub fn velocity_to_thrust_at(desired_vel: [f32; 3], max_speed: f32) -> (i8, i8, i8) {

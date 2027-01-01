@@ -29,6 +29,9 @@ pub mod map;
 
 pub use map::SpaceMap;
 
+/// Embedded gameplay settings schema, defaults, and panel metadata for `rules-space`.
+pub const SETTINGS_TOML: &str = include_str!("../settings.toml");
+
 pub use assault::{
     AssaultConfig, FlakConfig, KindStats, SubsystemStats, TORPEDO_COOLDOWN, TORPEDO_MAX_AMMO,
     TorpedoConfig, kind_hit_radius, kind_max_hp, laser_hit_radius,
@@ -285,7 +288,6 @@ pub struct Obstacle {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "SpaceConfigDe")]
 pub struct SpaceConfig {
     pub max_speed: f32,
     pub boost_multiplier: f32,
@@ -296,7 +298,6 @@ pub struct SpaceConfig {
     pub laser_damage: f32,
     pub laser_range: f32,
     /// Forward-cone lock range of homing missiles.
-    #[serde(default = "default_missile_lock_range")]
     pub missile_lock_range: f32,
     pub laser_cooldown: f32,
     pub laser_heat: f32,
@@ -325,165 +326,14 @@ pub struct SpaceConfig {
     /// Fraction [0.0, 1.0] of carried cargo lost on ship destruction.
     pub cargo_drop_ratio: f32,
     /// Seconds allowed outside the map's `arena_radius` before the ship is destroyed.
-    #[serde(default = "default_out_of_bounds_secs")]
     pub out_of_bounds_secs: f32,
     pub npc_patrols: u32,
     pub npc_pirates: u32,
     /// Carrier Assault balance parameters (timers, torpedoes, flak, subsystem stats).
-    #[serde(default)]
     pub assault: assault::AssaultConfig,
     /// Data-driven map loaded from `maps/*.toml` (required before `validate()` / `init()`).
     #[serde(skip)]
     pub map: Option<Arc<SpaceMap>>,
-}
-
-#[derive(Deserialize)]
-#[serde(default)]
-struct SpaceConfigDe {
-    max_speed: f32,
-    boost_multiplier: f32,
-    thrust_accel: f32,
-    rot_speed: f32,
-    damping: f32,
-    ship_radius: f32,
-    laser_damage: f32,
-    laser_range: f32,
-    missile_lock_range: f32,
-    laser_cooldown: f32,
-    laser_heat: f32,
-    ballistic_damage: f32,
-    ballistic_speed: f32,
-    ballistic_cooldown: f32,
-    ballistic_ttl: f32,
-    missile_damage: f32,
-    missile_speed: f32,
-    missile_turn_rate: f32,
-    missile_cooldown: f32,
-    missile_ttl: f32,
-    max_heat: f32,
-    heat_cool_rate: f32,
-    max_ammo: u16,
-    reload_secs: f32,
-    rewind_max_ms: u32,
-    max_hull: f32,
-    max_shield: f32,
-    shield_regen_per_sec: f32,
-    shield_regen_delay: f32,
-    shield_damage_mult: f32,
-    hull_damage_mult: f32,
-    respawn_secs: f32,
-    cargo_drop_ratio: f32,
-    out_of_bounds_secs: f32,
-    npc_patrols: u32,
-    npc_pirates: u32,
-    assault: assault::AssaultConfig,
-    obstacles: Option<serde::de::IgnoredAny>,
-    arena_radius: Option<serde::de::IgnoredAny>,
-    carriers_spawns: Option<serde::de::IgnoredAny>,
-}
-
-impl Default for SpaceConfigDe {
-    fn default() -> Self {
-        let d = SpaceConfig::default();
-        Self {
-            max_speed: d.max_speed,
-            boost_multiplier: d.boost_multiplier,
-            thrust_accel: d.thrust_accel,
-            rot_speed: d.rot_speed,
-            damping: d.damping,
-            ship_radius: d.ship_radius,
-            laser_damage: d.laser_damage,
-            laser_range: d.laser_range,
-            missile_lock_range: d.missile_lock_range,
-            laser_cooldown: d.laser_cooldown,
-            laser_heat: d.laser_heat,
-            ballistic_damage: d.ballistic_damage,
-            ballistic_speed: d.ballistic_speed,
-            ballistic_cooldown: d.ballistic_cooldown,
-            ballistic_ttl: d.ballistic_ttl,
-            missile_damage: d.missile_damage,
-            missile_speed: d.missile_speed,
-            missile_turn_rate: d.missile_turn_rate,
-            missile_cooldown: d.missile_cooldown,
-            missile_ttl: d.missile_ttl,
-            max_heat: d.max_heat,
-            heat_cool_rate: d.heat_cool_rate,
-            max_ammo: d.max_ammo,
-            reload_secs: d.reload_secs,
-            rewind_max_ms: d.rewind_max_ms,
-            max_hull: d.max_hull,
-            max_shield: d.max_shield,
-            shield_regen_per_sec: d.shield_regen_per_sec,
-            shield_regen_delay: d.shield_regen_delay,
-            shield_damage_mult: d.shield_damage_mult,
-            hull_damage_mult: d.hull_damage_mult,
-            respawn_secs: d.respawn_secs,
-            cargo_drop_ratio: d.cargo_drop_ratio,
-            out_of_bounds_secs: d.out_of_bounds_secs,
-            npc_patrols: d.npc_patrols,
-            npc_pirates: d.npc_pirates,
-            assault: d.assault,
-            obstacles: None,
-            arena_radius: None,
-            carriers_spawns: None,
-        }
-    }
-}
-
-impl TryFrom<SpaceConfigDe> for SpaceConfig {
-    type Error = String;
-
-    fn try_from(de: SpaceConfigDe) -> Result<Self, Self::Error> {
-        if de.obstacles.is_some() {
-            return Err("obstacles: moved to the map file".into());
-        }
-        if de.arena_radius.is_some() {
-            return Err("arena_radius: moved to the map file".into());
-        }
-        if de.carriers_spawns.is_some() {
-            return Err("carriers_spawns: moved to the map file".into());
-        }
-        Ok(Self {
-            max_speed: de.max_speed,
-            boost_multiplier: de.boost_multiplier,
-            thrust_accel: de.thrust_accel,
-            rot_speed: de.rot_speed,
-            damping: de.damping,
-            ship_radius: de.ship_radius,
-            laser_damage: de.laser_damage,
-            laser_range: de.laser_range,
-            missile_lock_range: de.missile_lock_range,
-            laser_cooldown: de.laser_cooldown,
-            laser_heat: de.laser_heat,
-            ballistic_damage: de.ballistic_damage,
-            ballistic_speed: de.ballistic_speed,
-            ballistic_cooldown: de.ballistic_cooldown,
-            ballistic_ttl: de.ballistic_ttl,
-            missile_damage: de.missile_damage,
-            missile_speed: de.missile_speed,
-            missile_turn_rate: de.missile_turn_rate,
-            missile_cooldown: de.missile_cooldown,
-            missile_ttl: de.missile_ttl,
-            max_heat: de.max_heat,
-            heat_cool_rate: de.heat_cool_rate,
-            max_ammo: de.max_ammo,
-            reload_secs: de.reload_secs,
-            rewind_max_ms: de.rewind_max_ms,
-            max_hull: de.max_hull,
-            max_shield: de.max_shield,
-            shield_regen_per_sec: de.shield_regen_per_sec,
-            shield_regen_delay: de.shield_regen_delay,
-            shield_damage_mult: de.shield_damage_mult,
-            hull_damage_mult: de.hull_damage_mult,
-            respawn_secs: de.respawn_secs,
-            cargo_drop_ratio: de.cargo_drop_ratio,
-            out_of_bounds_secs: de.out_of_bounds_secs,
-            npc_patrols: de.npc_patrols,
-            npc_pirates: de.npc_pirates,
-            assault: de.assault,
-            map: None,
-        })
-    }
 }
 
 /// Upper bound on lag-compensation rewind window in milliseconds (matches `rules-fps`).
@@ -578,25 +428,29 @@ impl SpaceConfig {
         self.assault.validate()
     }
 
-    /// Default config preloaded with [`SpaceMap::test_fixture`], for tests and benchmarks.
+    /// Deserializes a complete `SpaceConfig` from a normalised TOML table (no runtime defaults).
+    pub fn from_table(table: toml::Table) -> Result<Self, String> {
+        toml::Value::Table(table)
+            .try_into()
+            .map_err(|e| e.to_string())
+    }
+
+    /// Default config parsed from [`SETTINGS_TOML`] and preloaded with [`SpaceMap::test_fixture`].
     #[cfg(any(test, feature = "test-support"))]
-    pub fn test_default() -> Self {
-        Self {
-            map: Some(Arc::new(SpaceMap::test_fixture())),
-            ..Self::default()
-        }
+    pub fn test_fixture() -> Self {
+        let settings =
+            config::settings::parse(SETTINGS_TOML).expect("rules-space settings.toml must parse");
+        let defaults = config::settings::defaults_table(&settings);
+        let mut cfg = Self::from_table(defaults)
+            .expect("rules-space settings.toml defaults must deserialize into SpaceConfig");
+        cfg.map = Some(Arc::new(SpaceMap::test_fixture()));
+        cfg.validate()
+            .expect("rules-space test_fixture must pass validate()");
+        cfg
     }
 }
 
-fn default_missile_lock_range() -> f32 {
-    700.0
-}
-
-fn default_out_of_bounds_secs() -> f32 {
-    15.0
-}
-
-/// Ship collision radius in metres used by `SpaceConfig::default()` and client prediction.
+/// Ship collision radius in metres used by `settings.toml` defaults and client prediction.
 pub const DEFAULT_SHIP_RADIUS: f32 = 4.0;
 
 /// Result of resolving one carrier-hull contact along a ship step.
@@ -606,51 +460,6 @@ pub struct CarrierContact {
     pub normal: Vec3,
     /// Ship position after being pushed out of every hull, in server metres.
     pub position: Vec3,
-}
-
-impl Default for SpaceConfig {
-    fn default() -> Self {
-        Self {
-            max_speed: 130.0,
-            boost_multiplier: 205.0 / 130.0,
-            thrust_accel: 120.0,
-            rot_speed: 2.2,
-            damping: 2.5,
-            ship_radius: DEFAULT_SHIP_RADIUS,
-            laser_damage: 25.0,
-            laser_range: 800.0,
-            missile_lock_range: default_missile_lock_range(),
-            laser_cooldown: 0.25,
-            laser_heat: 0.0,
-            ballistic_damage: 35.0,
-            ballistic_speed: 600.0,
-            ballistic_cooldown: 0.35,
-            ballistic_ttl: 2.0,
-            missile_damage: 80.0,
-            missile_speed: 320.0,
-            missile_turn_rate: 2.8,
-            missile_cooldown: 1.5,
-            missile_ttl: 6.0,
-            max_heat: 100.0,
-            heat_cool_rate: 20.0,
-            max_ammo: 24,
-            reload_secs: 2.5,
-            rewind_max_ms: 200,
-            max_hull: 100.0,
-            max_shield: 100.0,
-            shield_regen_per_sec: 14.0,
-            shield_regen_delay: 8.5,
-            shield_damage_mult: 0.5,
-            hull_damage_mult: 0.6,
-            respawn_secs: 4.0,
-            cargo_drop_ratio: 0.5,
-            out_of_bounds_secs: default_out_of_bounds_secs(),
-            npc_patrols: 0,
-            npc_pirates: 0,
-            assault: assault::AssaultConfig::default(),
-            map: None,
-        }
-    }
 }
 
 impl Schema for SpaceConfig {}
@@ -781,23 +590,6 @@ pub struct SpaceState {
     assault: assault::Assault,
     pub(crate) map: Option<Arc<SpaceMap>>,
     cfg: SpaceConfig,
-}
-
-impl Default for SpaceState {
-    fn default() -> Self {
-        Self {
-            ships: BTreeMap::new(),
-            projectiles: Vec::new(),
-            history: VecDeque::new(),
-            grid: SpatialGrid::new(250.0),
-            carriers_spawns: BTreeMap::new(),
-            carriers_pads: BTreeMap::new(),
-            last_sent_ammo: BTreeMap::new(),
-            assault: assault::Assault::default(),
-            map: None,
-            cfg: SpaceConfig::default(),
-        }
-    }
 }
 
 impl SpaceState {
@@ -1254,10 +1046,16 @@ impl GameRules for SpaceRules {
             "SpaceConfig::map must be set before init"
         );
         let mut st = SpaceState {
-            cfg: cfg.clone(),
+            ships: BTreeMap::new(),
+            projectiles: Vec::new(),
+            history: VecDeque::new(),
+            grid: SpatialGrid::new(250.0),
+            carriers_spawns: BTreeMap::new(),
+            carriers_pads: BTreeMap::new(),
+            last_sent_ammo: BTreeMap::new(),
             assault: assault::Assault::new(&cfg.assault),
             map: cfg.map.clone(),
-            ..SpaceState::default()
+            cfg: cfg.clone(),
         };
         let Some(map) = st.map.clone() else {
             return st;
@@ -2534,7 +2332,7 @@ mod tests {
     const BOB: PlayerId = PlayerId(2);
 
     fn config_with_obstacle(obs: Obstacle) -> SpaceConfig {
-        let mut cfg = SpaceConfig::test_default();
+        let mut cfg = SpaceConfig::test_fixture();
         cfg.map = Some(Arc::new(SpaceMap::test_fixture().with_extra_obstacle(obs)));
         cfg
     }
@@ -2542,7 +2340,7 @@ mod tests {
     #[test]
     fn write_read_entity_roundtrip() {
         let mut sim =
-            Sim::<SpaceRules>::new(&MapData::default(), SpaceConfig::test_default(), 7, 30);
+            Sim::<SpaceRules>::new(&MapData::default(), SpaceConfig::test_fixture(), 7, 30);
         sim.join(ALICE, &JoinData::default());
         let id = sim.state.ship_of(ALICE).expect("ship").entity;
         let mut w = FieldWriter::default();
@@ -2640,7 +2438,7 @@ mod tests {
     #[test]
     fn laser_lag_comp_rewind_hits_past_position() {
         let mut sim =
-            Sim::<SpaceRules>::new(&MapData::default(), SpaceConfig::test_default(), 9, 30);
+            Sim::<SpaceRules>::new(&MapData::default(), SpaceConfig::test_fixture(), 9, 30);
         sim.join(ALICE, &JoinData::default());
         sim.join(BOB, &JoinData::default());
 
@@ -2716,7 +2514,7 @@ mod tests {
             laser_heat: 5.0,
             respawn_secs: 0.5,
             cargo_drop_ratio: 0.5,
-            ..SpaceConfig::test_default()
+            ..SpaceConfig::test_fixture()
         };
         let mut sim = Sim::<SpaceRules>::new(&MapData::default(), cfg, 11, 30);
         sim.join(ALICE, &JoinData::default());
@@ -2759,7 +2557,7 @@ mod tests {
             let cfg = SpaceConfig {
                 npc_patrols: 3,
                 npc_pirates: 3,
-                ..SpaceConfig::test_default()
+                ..SpaceConfig::test_fixture()
             };
             let mut sim = Sim::<SpaceRules>::new(&MapData::default(), cfg, 99, 30);
             for i in 1..=300u32 {
@@ -2783,7 +2581,7 @@ mod tests {
     fn out_of_bounds_destroys_ship_after_timeout_and_resets_on_return() {
         let cfg = SpaceConfig {
             out_of_bounds_secs: 15.0,
-            ..SpaceConfig::test_default()
+            ..SpaceConfig::test_fixture()
         };
         let radius = cfg.map.as_ref().unwrap().arena_radius();
         let mut sim = Sim::<SpaceRules>::new(&MapData::default(), cfg, 7, 10);
@@ -2819,7 +2617,7 @@ mod tests {
     #[test]
     fn default_laser_never_overheats_and_custom_heat_still_caps() {
         let mut sim =
-            Sim::<SpaceRules>::new(&MapData::default(), SpaceConfig::test_default(), 7, 20);
+            Sim::<SpaceRules>::new(&MapData::default(), SpaceConfig::test_fixture(), 7, 20);
         sim.join(ALICE, &JoinData::default());
         place(&mut sim, ALICE, open_space());
         let fire = SpaceInput {
@@ -2850,7 +2648,7 @@ mod tests {
             laser_heat: 60.0,
             laser_cooldown: 0.05,
             heat_cool_rate: 0.0,
-            ..SpaceConfig::test_default()
+            ..SpaceConfig::test_fixture()
         };
         let mut custom_sim = Sim::<SpaceRules>::new(&MapData::default(), custom_cfg, 7, 20);
         custom_sim.join(ALICE, &JoinData::default());
@@ -2878,7 +2676,7 @@ mod tests {
     const BOT_NAME: &str = "BOT-02-7";
 
     fn carriers_sim() -> Sim<SpaceRules> {
-        Sim::<SpaceRules>::new(&MapData::default(), SpaceConfig::test_default(), 5, 30)
+        Sim::<SpaceRules>::new(&MapData::default(), SpaceConfig::test_fixture(), 5, 30)
     }
 
     fn join_named(sim: &mut Sim<SpaceRules>, p: PlayerId, name: &str) -> Vec3 {
@@ -3151,8 +2949,8 @@ mod tests {
 
     #[test]
     fn default_config_has_carriers_balance_values() {
-        let c = SpaceConfig::default();
-        assert!(c.map.is_none());
+        let c = SpaceConfig::test_fixture();
+        assert!(c.map.is_some());
         assert_eq!(
             (c.max_speed, c.shield_regen_delay, c.shield_regen_per_sec),
             (130.0, 8.5, 14.0)
@@ -3296,7 +3094,7 @@ mod tests {
             aim_oct_y: i16::MIN,
             ..SpaceInput::default()
         };
-        SpaceRules::sanitize(&mut input, &SpaceConfig::default());
+        SpaceRules::sanitize(&mut input, &SpaceConfig::test_fixture());
         assert_eq!((input.aim_oct_x, input.aim_oct_y), (-32767, -32767));
     }
 
@@ -3384,7 +3182,7 @@ mod tests {
 
     #[test]
     fn sanitize_keeps_valid_shield_cmds_and_clamps_invalid_bits() {
-        let cfg = SpaceConfig::default();
+        let cfg = SpaceConfig::test_fixture();
         for cmd in 0..=CMD_DOCK_TOGGLE {
             let mut input = SpaceInput {
                 buttons: BTN_FIRE_LASER | (cmd << SHIELD_CMD_SHIFT),
@@ -4299,14 +4097,16 @@ mod tests {
 
     #[test]
     fn space_config_validate_and_toml_roundtrip() {
-        // Default config has no map attached and must fail validation loudly.
-        let missing_err = SpaceConfig::default().validate().unwrap_err();
+        // Config with no map attached must fail validation loudly.
+        let mut no_map = SpaceConfig::test_fixture();
+        no_map.map = None;
+        let missing_err = no_map.validate().unwrap_err();
         assert!(
             missing_err.contains("map: missing"),
             "unexpected error: {missing_err}"
         );
 
-        let carriers_cfg = SpaceConfig::test_default();
+        let carriers_cfg = SpaceConfig::test_fixture();
         assert!(carriers_cfg.validate().is_ok());
 
         let mut bad_speed = carriers_cfg.clone();
@@ -4327,19 +4127,19 @@ mod tests {
 
         let bad_rewind = SpaceConfig {
             rewind_max_ms: MAX_REWIND_MS + 1,
-            ..SpaceConfig::test_default()
+            ..SpaceConfig::test_fixture()
         };
         assert!(bad_rewind.validate().unwrap_err().contains("rewind_max_ms"));
 
         let bad_ship_r = SpaceConfig {
             ship_radius: MAX_SHIP_RADIUS + 1.0,
-            ..SpaceConfig::test_default()
+            ..SpaceConfig::test_fixture()
         };
         assert!(bad_ship_r.validate().unwrap_err().contains("ship_radius"));
 
         let bad_lock = SpaceConfig {
             missile_lock_range: MAX_MAP_RANGE + 1.0,
-            ..SpaceConfig::test_default()
+            ..SpaceConfig::test_fixture()
         };
         assert!(
             bad_lock
@@ -4351,13 +4151,13 @@ mod tests {
         let bad_npcs = SpaceConfig {
             npc_patrols: MAX_NPCS,
             npc_pirates: 1,
-            ..SpaceConfig::test_default()
+            ..SpaceConfig::test_fixture()
         };
         assert!(bad_npcs.validate().unwrap_err().contains("npc_patrols"));
 
         let bad_proj_speed = SpaceConfig {
             ballistic_speed: MAX_MAP_RANGE + 1.0,
-            ..SpaceConfig::test_default()
+            ..SpaceConfig::test_fixture()
         };
         assert!(
             bad_proj_speed
@@ -4368,23 +4168,30 @@ mod tests {
 
         let val = toml::Value::try_from(&carriers_cfg).expect("serialize SpaceConfig to toml");
         let roundtripped: SpaceConfig = val.try_into().expect("deserialize SpaceConfig from toml");
-        assert_eq!(roundtripped, SpaceConfig::default());
+        assert_eq!(roundtripped, no_map);
     }
 
     #[test]
-    fn moved_config_keys_are_rejected_with_clear_error() {
-        for (key, snippet) in [
-            ("obstacles", "obstacles = []"),
-            ("arena_radius", "arena_radius = 3000.0"),
-            ("carriers_spawns", "carriers_spawns = true"),
+    fn strict_deserialization_and_moved_keys_warn() {
+        assert!(
+            toml::from_str::<SpaceConfig>("").is_err(),
+            "empty TOML must not deserialize with runtime defaults"
+        );
+
+        let settings = config::settings::parse(SETTINGS_TOML).expect("parse settings.toml");
+        for (key, value) in [
+            ("obstacles", toml::Value::Array(Vec::new())),
+            ("arena_radius", toml::Value::Float(3000.0)),
+            ("carriers_spawns", toml::Value::Boolean(true)),
         ] {
-            let err = toml::from_str::<SpaceConfig>(snippet)
-                .unwrap_err()
-                .to_string();
-            let want = format!("{key}: moved to the map file");
+            let mut table = config::settings::defaults_table(&settings);
+            table.insert(key.to_owned(), value);
+            let checked = config::settings::check(&settings, &table)
+                .expect("unknown moved keys warn instead of failing");
             assert!(
-                err.contains(&want),
-                "key {key} expected `{want}`, got: {err}"
+                checked.unknown.contains(&format!("game.{key}")),
+                "expected 'game.{key}' in unknown warnings, got: {:?}",
+                checked.unknown
             );
         }
     }
@@ -4476,7 +4283,7 @@ mod tests {
 
     #[test]
     fn flak_aim_tolerance_validation() {
-        let base = SpaceConfig::test_default();
+        let base = SpaceConfig::test_fixture();
         for bad in [
             0.0,
             -0.01,
@@ -4496,6 +4303,159 @@ mod tests {
             let mut cfg = base.clone();
             cfg.assault.flak.aim_tolerance_rad = ok;
             assert!(cfg.validate().is_ok(), "value {ok:?} should be valid");
+        }
+    }
+
+    fn collect_scalar_leaf_paths(val: &toml::Value, prefix: &str, out: &mut BTreeSet<String>) {
+        match val {
+            toml::Value::Table(table) => {
+                for (k, v) in table {
+                    let next = if prefix.is_empty() {
+                        k.clone()
+                    } else {
+                        format!("{prefix}.{k}")
+                    };
+                    collect_scalar_leaf_paths(v, &next, out);
+                }
+            }
+            toml::Value::Integer(_)
+            | toml::Value::Float(_)
+            | toml::Value::Boolean(_)
+            | toml::Value::String(_) => {
+                out.insert(prefix.to_owned());
+            }
+            other => panic!("unexpected non-scalar config value at '{prefix}': {other:?}"),
+        }
+    }
+
+    fn set_nested(table: &mut toml::Table, path: &str, value: toml::Value) {
+        let mut parts = path.split('.');
+        let mut cur = table;
+        let mut seg = parts.next().expect("non-empty setting path");
+        for next in parts {
+            cur = cur
+                .entry(seg.to_owned())
+                .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+                .as_table_mut()
+                .expect("intermediate path segment must be a table");
+            seg = next;
+        }
+        cur.insert(seg.to_owned(), value);
+    }
+
+    #[test]
+    fn settings_toml_covers_all_scalar_leaves_and_unreal_keys() {
+        let settings = config::settings::parse(SETTINGS_TOML).expect("parse settings.toml");
+        let setting_paths: BTreeSet<String> = settings.iter().map(|s| s.path.clone()).collect();
+
+        let serialized =
+            toml::Value::try_from(SpaceConfig::test_fixture()).expect("serialize test_fixture");
+        let mut config_paths = BTreeSet::new();
+        collect_scalar_leaf_paths(&serialized, "", &mut config_paths);
+
+        assert_eq!(
+            setting_paths, config_paths,
+            "settings.toml paths must match SpaceConfig scalar leaves exactly"
+        );
+
+        let checked =
+            config::settings::check(&settings, &config::settings::defaults_table(&settings))
+                .expect("defaults_table must pass check()");
+        assert!(
+            checked.unknown.is_empty(),
+            "defaults_table check() reported unknown keys: {:?}",
+            checked.unknown
+        );
+        assert!(
+            settings
+                .iter()
+                .any(|s| s.level == config::settings::Level::Basic),
+            "settings.toml must classify at least one setting as basic"
+        );
+
+        // Verify all 30 keys read by SpaceArenaServerRules.cpp exist.
+        const UNREAL_KEYS: &[&str] = &[
+            "boost_multiplier",
+            "laser_range",
+            "max_hull",
+            "max_shield",
+            "max_speed",
+            "missile_cooldown",
+            "missile_lock_range",
+            "missile_speed",
+            "missile_ttl",
+            "respawn_secs",
+            "assault.match_secs",
+            "assault.missile_ammo",
+            "assault.resupply_range",
+            "assault.round_reset_secs",
+            "assault.flak.range",
+            "assault.flak.slew_rad_s",
+            "assault.torpedo.cooldown",
+            "assault.torpedo.hit_radius",
+            "assault.torpedo.hp",
+            "assault.torpedo.lock_cos",
+            "assault.torpedo.lock_range",
+            "assault.torpedo.max_ammo",
+            "assault.subsystems.shield_gen.hp",
+            "assault.subsystems.shield_gen.hit_radius",
+            "assault.subsystems.turret.hp",
+            "assault.subsystems.turret.hit_radius",
+            "assault.subsystems.engine.hp",
+            "assault.subsystems.engine.hit_radius",
+            "assault.subsystems.core.hp",
+            "assault.subsystems.core.hit_radius",
+        ];
+        for key in UNREAL_KEYS {
+            assert!(
+                setting_paths.contains(*key),
+                "Unreal key '{key}' missing from settings.toml"
+            );
+        }
+    }
+
+    #[test]
+    fn settings_toml_numeric_bounds_validate() {
+        let settings = config::settings::parse(SETTINGS_TOML).expect("parse settings.toml");
+        let base_table = config::settings::defaults_table(&settings);
+        let map = Arc::new(SpaceMap::test_fixture());
+
+        for setting in &settings {
+            let bounds = match (&setting.default, setting.min, setting.max) {
+                (toml::Value::Integer(_), Some(lo), Some(hi)) => [
+                    ("min", toml::Value::Integer(lo as i64)),
+                    ("max", toml::Value::Integer(hi as i64)),
+                ],
+                (toml::Value::Float(_), Some(lo), Some(hi)) => [
+                    ("min", toml::Value::Float(lo)),
+                    ("max", toml::Value::Float(hi)),
+                ],
+                _ => continue,
+            };
+
+            for (edge, value) in bounds {
+                let mut table = base_table.clone();
+                set_nested(&mut table, &setting.path, value);
+                let checked = config::settings::check(&settings, &table).unwrap_or_else(|e| {
+                    panic!("setting '{}' at {edge} failed check(): {e}", setting.path)
+                });
+                assert!(checked.unknown.is_empty());
+                let mut cfg: SpaceConfig = toml::Value::Table(checked.table)
+                    .try_into()
+                    .unwrap_or_else(|e| {
+                        panic!(
+                            "setting '{}' at {edge} failed deserialize: {e}",
+                            setting.path
+                        )
+                    });
+                cfg.map = Some(Arc::clone(&map));
+                cfg.validate().unwrap_or_else(|e| {
+                    panic!(
+                        "setting '{}' at {edge} failed validate(): {e}",
+                        setting.path
+                    )
+                });
+            }
         }
     }
 }

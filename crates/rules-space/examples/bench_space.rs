@@ -26,7 +26,7 @@ fn run_scenario(sc: &Scenario) {
     let cfg = SpaceConfig {
         npc_patrols: sc.npc_patrols,
         npc_pirates: sc.npc_pirates,
-        ..SpaceConfig::test_default()
+        ..SpaceConfig::test_fixture()
     };
 
     let mut sim = Sim::<SpaceRules>::new(&MapData::default(), cfg, 0x504F_5047, sc.tick_hz);

@@ -37,7 +37,6 @@ const SUBSYSTEM_HULL_GRAZE_M: f32 = 4.0;
 const CARRIERS_LASER_SHIP_RADIUS: f32 = 6.0;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct AssaultConfig {
     pub match_secs: f32,
     pub round_reset_secs: f32,
@@ -48,22 +47,7 @@ pub struct AssaultConfig {
     pub subsystems: SubsystemStats,
 }
 
-impl Default for AssaultConfig {
-    fn default() -> Self {
-        Self {
-            match_secs: MATCH_SECS,
-            round_reset_secs: 8.0,
-            resupply_range: 180.0,
-            missile_ammo: MISSILE_MAX_AMMO,
-            torpedo: TorpedoConfig::default(),
-            flak: FlakConfig::default(),
-            subsystems: SubsystemStats::default(),
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct TorpedoConfig {
     pub max_ammo: u8,
     pub cooldown: f32,
@@ -78,26 +62,7 @@ pub struct TorpedoConfig {
     pub body_radius: f32,
 }
 
-impl Default for TorpedoConfig {
-    fn default() -> Self {
-        Self {
-            max_ammo: TORPEDO_MAX_AMMO,
-            cooldown: TORPEDO_COOLDOWN,
-            speed: 170.0,
-            turn_rate: 1.8,
-            hp: 30.0,
-            hit_radius: 8.0,
-            damage: 300.0,
-            ttl: 9.4,
-            lock_cos: 0.80,
-            lock_range: 900.0,
-            body_radius: 2.0,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct FlakConfig {
     pub range: f32,
     pub plasma_speed: f32,
@@ -110,22 +75,6 @@ pub struct FlakConfig {
     pub lead_factor_max: f32,
 }
 
-impl Default for FlakConfig {
-    fn default() -> Self {
-        Self {
-            range: 960.0,
-            plasma_speed: 650.0,
-            plasma_damage: 6.0,
-            cooldown: 0.45,
-            slew_rad_s: 1.8,
-            aim_tolerance_rad: 0.035,
-            max_per_target: 5,
-            lead_factor_min: 0.88,
-            lead_factor_max: 1.06,
-        }
-    }
-}
-
 impl FlakConfig {
     pub fn plasma_ttl(&self) -> f32 {
         self.range / self.plasma_speed + 0.3
@@ -133,57 +82,18 @@ impl FlakConfig {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct KindStats {
     pub hp: f32,
     pub hit_radius: f32,
     pub laser_armor: f32,
 }
 
-impl Default for KindStats {
-    fn default() -> Self {
-        Self {
-            hp: 500.0,
-            hit_radius: 30.0,
-            laser_armor: 1.0,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct SubsystemStats {
     pub shield_gen: KindStats,
     pub turret: KindStats,
     pub engine: KindStats,
     pub core: KindStats,
-}
-
-impl Default for SubsystemStats {
-    fn default() -> Self {
-        Self {
-            shield_gen: KindStats {
-                hp: 600.0,
-                hit_radius: 35.0,
-                laser_armor: 0.8,
-            },
-            turret: KindStats {
-                hp: 350.0,
-                hit_radius: 28.0,
-                laser_armor: 0.65,
-            },
-            engine: KindStats {
-                hp: 500.0,
-                hit_radius: 32.0,
-                laser_armor: 0.60,
-            },
-            core: KindStats {
-                hp: 2800.0,
-                hit_radius: MAX_HIT_RADIUS,
-                laser_armor: 0.35,
-            },
-        }
-    }
 }
 
 impl AssaultConfig {
@@ -407,12 +317,6 @@ pub(crate) struct Assault {
     pub bolts: BTreeMap<EntityId, PlasmaBolt>,
     next_torpedo_seq: u32,
     flak_tick: u32,
-}
-
-impl Default for Assault {
-    fn default() -> Self {
-        Self::new(&AssaultConfig::default())
-    }
 }
 
 impl Assault {
@@ -1370,7 +1274,7 @@ mod tests {
     /// Alice flies for Aurora, Bob for Bastion.
     fn duel() -> Sim<SpaceRules> {
         let mut sim =
-            Sim::<SpaceRules>::new(&MapData::default(), SpaceConfig::test_default(), 5, 30);
+            Sim::<SpaceRules>::new(&MapData::default(), SpaceConfig::test_fixture(), 5, 30);
         for (p, name) in [(ALICE, "Alice"), (BOB, "Bob")] {
             sim.join(p, &JoinData { name: name.into() });
             if let Some(ship) = sim.state.ships.get_mut(&p) {
@@ -1847,7 +1751,7 @@ mod tests {
                 radius: 40.0,
                 is_station: false,
             });
-            let mut blocked_cfg = SpaceConfig::test_default();
+            let mut blocked_cfg = SpaceConfig::test_fixture();
             blocked_cfg.map = Some(std::sync::Arc::new(blocked_map));
             let mut blocked = Sim::<SpaceRules>::new(&MapData::default(), blocked_cfg, 5, 30);
             for (p, name) in [(ALICE, "Alice"), (BOB, "Bob")] {
@@ -2578,7 +2482,7 @@ mod tests {
     #[test]
     fn four_v_four_assault_breaks_a_carrier_in_four_to_nine_minutes() {
         let mut sim =
-            Sim::<SpaceRules>::new(&MapData::default(), SpaceConfig::test_default(), 11, 30);
+            Sim::<SpaceRules>::new(&MapData::default(), SpaceConfig::test_fixture(), 11, 30);
         let map = SpaceMap::test_fixture();
         for p in 1..=8 {
             sim.join(
@@ -2662,7 +2566,7 @@ mod tests {
                 ("starboard", to_server([0.0, 800.0, 0.0])),
                 ("aft", to_server([stern_x - 800.0, 0.0, 0.0])),
             ];
-            let flak = FlakConfig::default();
+            let flak = SpaceConfig::test_fixture().assault.flak;
             for (label, probe) in probes {
                 let hitters = turrets
                     .iter()
@@ -2678,7 +2582,7 @@ mod tests {
 
     #[test]
     fn shield_generators_have_reachable_attack_positions_under_low_flak() {
-        let flak = FlakConfig::default();
+        let flak = SpaceConfig::test_fixture().assault.flak;
         let map = SpaceMap::test_fixture();
         for hull in [carriers::Hull::Aurora, carriers::Hull::Bastion] {
             let anchors = map.subsystem_anchors(hull);
@@ -2878,7 +2782,7 @@ mod tests {
 
     #[test]
     fn assault_config_overrides_core_hp_and_match_timer() {
-        let mut cfg = SpaceConfig::test_default();
+        let mut cfg = SpaceConfig::test_fixture();
         cfg.assault.subsystems.core.hp = 4200.0;
         cfg.assault.match_secs = 180.0;
         let sim = Sim::<SpaceRules>::new(&MapData::default(), cfg, 1, 30);
@@ -3022,7 +2926,7 @@ mod tests {
         assert_eq!(sim.state.ships[&ALICE].missile_ammo, max_ammo);
 
         // missile_ammo = 0 disables missiles cleanly.
-        let mut disabled_cfg = SpaceConfig::test_default();
+        let mut disabled_cfg = SpaceConfig::test_fixture();
         disabled_cfg.assault.missile_ammo = 0;
         let mut disabled = Sim::<SpaceRules>::new(&MapData::default(), disabled_cfg, 1, 30);
         for (p, n) in [(ALICE, "a"), (BOB, "b")] {

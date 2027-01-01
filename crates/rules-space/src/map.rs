@@ -1942,11 +1942,11 @@ mod tests {
         // SpaceConfig::map PartialEq (different Arcs with same hash are equal) & validate delegation.
         let cfg_a = SpaceConfig {
             map: Some(std::sync::Arc::new(lf)),
-            ..SpaceConfig::default()
+            ..SpaceConfig::test_fixture()
         };
         let cfg_b = SpaceConfig {
             map: Some(std::sync::Arc::new(crlf)),
-            ..SpaceConfig::default()
+            ..SpaceConfig::test_fixture()
         };
         assert_eq!(cfg_a, cfg_b);
         cfg_a.validate().expect("SpaceConfig with valid map");

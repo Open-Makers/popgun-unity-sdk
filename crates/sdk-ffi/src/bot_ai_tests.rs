@@ -1,8 +1,8 @@
 use crate::bot_ai::SpaceBotAi;
 use crate::bot_steering::{
-    BotDifficulty, BotManeuver, DifficultyProfile, MIN_CMD_SPEED, RULE_MAX_SPEED,
-    compute_arena_pull, compute_obstacle_avoidance, rotate_toward, step_heading_smooth, v_add,
-    v_clamp_len, v_dot, v_len, v_lerp, v_norm, v_scale, v_sub, velocity_to_thrust,
+    BotDifficulty, BotManeuver, DifficultyProfile, MIN_CMD_SPEED, compute_arena_pull,
+    compute_obstacle_avoidance, rotate_toward, step_heading_smooth, v_add, v_clamp_len, v_dot,
+    v_len, v_lerp, v_norm, v_scale, v_sub, velocity_to_thrust_at,
 };
 use crate::genre::{BTN_BOOST, BTN_FIRE, BTN_FIRE_MISSILE, BasicInput, DecodedEntity};
 
@@ -15,10 +15,21 @@ fn test_map() -> &'static rules_space::SpaceMap {
 }
 
 fn test_space_config() -> rules_space::SpaceConfig {
-    rules_space::SpaceConfig {
-        map: Some(std::sync::Arc::new(test_map().clone())),
-        ..rules_space::SpaceConfig::default()
-    }
+    rules_space::SpaceConfig::test_fixture()
+}
+
+fn test_carriers_config() -> toml::Table {
+    toml::Value::try_from(test_space_config())
+        .expect("SpaceConfig must serialize")
+        .as_table()
+        .cloned()
+        .expect("SpaceConfig must serialize as TOML table")
+}
+
+fn configured_bot(index: u32) -> SpaceBotAi {
+    let mut ai = SpaceBotAi::new(index);
+    ai.sync_server_state(None, Some(&test_carriers_config()));
+    ai
 }
 
 fn hull_local_to_server(hull: rules_space::carriers::Hull, local: [f32; 3]) -> [f32; 3] {
@@ -64,12 +75,12 @@ fn thrust_to_vel(inp: BasicInput, vert: i8) -> [f32; 3] {
         ],
         1.0,
     );
-    v_scale(local, RULE_MAX_SPEED)
+    v_scale(local, test_space_config().max_speed)
 }
 
 fn thrust_to_vel_with_boost(inp: BasicInput, vert: i8) -> [f32; 3] {
     let boost = if (inp.buttons & BTN_BOOST) != 0 {
-        1.6
+        test_space_config().boost_multiplier
     } else {
         1.0
     };
@@ -83,12 +94,13 @@ fn step_bot_kinematics(
     vert: i8,
     dt: f32,
 ) -> f32 {
+    let cfg = test_space_config();
     let target_vel = thrust_to_vel_with_boost(inp, vert);
     let boosted = (inp.buttons & BTN_BOOST) != 0;
     let cap = if boosted {
-        RULE_MAX_SPEED * 1.6
+        cfg.max_speed * cfg.boost_multiplier
     } else {
-        RULE_MAX_SPEED
+        cfg.max_speed
     };
     *vel = v_clamp_len(v_lerp(*vel, target_vel, (6.0 * dt).min(1.0)), cap);
     *pos = v_add(*pos, v_scale(*vel, dt));
@@ -105,7 +117,8 @@ fn step_player_chaser(
     let to_target = v_sub(target_pos, *pos);
     let aim = v_scale(to_target, 1.0 / v_len(to_target).max(0.1));
     *dir = step_heading_smooth(*dir, ang_vel, aim, 1.45, 5.5, [0.0, 1.0, 0.0], dt);
-    *pos = v_add(*pos, v_scale(*dir, 130.0 * dt));
+    let cruise_speed = test_space_config().max_speed * 0.65;
+    *pos = v_add(*pos, v_scale(*dir, cruise_speed * dt));
 }
 
 fn is_target_visible(player_pos: [f32; 3], player_dir: [f32; 3], target_pos: [f32; 3]) -> bool {
@@ -116,7 +129,8 @@ fn is_target_visible(player_pos: [f32; 3], player_dir: [f32; 3], target_pos: [f3
 
 #[test]
 fn velocity_to_thrust_scales_proportionally_below_max_speed() {
-    let (tx, ty, tz) = velocity_to_thrust([0.0, 0.0, -125.0]);
+    let max_speed = test_space_config().max_speed;
+    let (tx, ty, tz) = velocity_to_thrust_at([0.0, 0.0, -max_speed * 0.5], max_speed);
     assert_eq!(tx, 0);
     assert_eq!(ty, 0);
     assert!(
@@ -127,7 +141,7 @@ fn velocity_to_thrust_scales_proportionally_below_max_speed() {
 
 #[test]
 fn bot_closes_from_far_range_and_evades_on_damage() {
-    let mut ai = SpaceBotAi::new(1);
+    let mut ai = configured_bot(1);
     let dt = 1.0 / 30.0;
     let mut pos = [0.0_f32, 0.0, -320.0];
     let mut vel = [0.0_f32; 3];
@@ -210,7 +224,7 @@ fn reversal_rotates_smoothly_without_stalling_through_zero() {
     );
 
     // Also verify SpaceBotAi::step never drops speed below MIN_CMD_SPEED during a 180-degree turn.
-    let mut ai = SpaceBotAi::new(3);
+    let mut ai = configured_bot(3);
     let dt = 1.0 / 30.0;
     let bot_pos = [0.0_f32, 0.0, 0.0];
     let target_pos = [0.0_f32, 0.0, 200.0];
@@ -240,7 +254,7 @@ fn reversal_rotates_smoothly_without_stalling_through_zero() {
 
 #[test]
 fn close_pass_enters_get_away_and_hard_uses_boost() {
-    let mut ai = SpaceBotAi::new(2);
+    let mut ai = configured_bot(2);
     let dt = 1.0 / 30.0;
 
     // First align bot heading toward target at 150m, then move target to 45m directly ahead.
@@ -311,7 +325,7 @@ fn obstacle_avoidance_and_arena_bounds_steer_bot_safely() {
     );
 
     // End-to-end check: a bot patrolling far outside the arena turns back toward origin.
-    let mut ai = SpaceBotAi::new(5);
+    let mut ai = configured_bot(5);
     let dt = 1.0 / 30.0;
     let mut last_vel = [0.0_f32; 3];
     let far_oob = [test_map().arena_radius() + 200.0, 0.0, 0.0];
@@ -343,7 +357,7 @@ fn damage_threshold_before_evading_scales_by_difficulty() {
     let target_pos = [0.0_f32, 0.0, -140.0];
 
     // Easy: single 25-dmg hit must NOT trigger Evade; sustained >= 85 dmg MUST trigger Evade.
-    let mut easy = SpaceBotAi::new(1);
+    let mut easy = configured_bot(1);
     let mut shield = 100.0_f32;
     let mut hp = 100.0_f32;
     for tick in 1..=3u32 {
@@ -415,7 +429,7 @@ fn damage_threshold_before_evading_scales_by_difficulty() {
     );
 
     // Hard: single 25-dmg hit immediately triggers Evade.
-    let mut hard = SpaceBotAi::new(1);
+    let mut hard = configured_bot(1);
     for tick in 1..=3u32 {
         let entities = [
             mk_ship(1, target_pos, 100.0, 100.0),
@@ -546,7 +560,7 @@ fn three_bot_normal_staggers_close_pressure_and_keeps_target_playable() {
         [125.0_f32, -15.0, -195.0],
     ];
     let mut bot_vel = [0, 1, 2].map(|i| v_scale(v_norm(v_sub(player_pos, bot_pos[i])), 110.0));
-    let mut bots = [SpaceBotAi::new(0), SpaceBotAi::new(1), SpaceBotAi::new(2)];
+    let mut bots = [configured_bot(0), configured_bot(1), configured_bot(2)];
     for i in 0..3 {
         bots[i].set_heading(v_norm(bot_vel[i]));
     }
@@ -664,7 +678,7 @@ fn carriers_bots_converge_on_enemies_without_entering_hulls() {
                 name: format!("BOT-{slot:02}-{slot}"),
             },
         );
-        let ai = SpaceBotAi::new(slot);
+        let ai = configured_bot(slot);
         bots.push(ai);
     }
 
@@ -752,7 +766,7 @@ fn carriers_first_bot_launches_clear_of_its_hull_and_same_slot_bots_do_not_overl
                 name: "BOT-01-1".to_owned(),
             },
         );
-        let ai = SpaceBotAi::new(1);
+        let ai = configured_bot(1);
         bots.push(ai);
     }
     let pos = |sim: &Sim<SpaceRules>, id: PlayerId| {
@@ -818,19 +832,6 @@ fn mk_unit(owner: u32, pos: [f32; 3], team: u8, character: u8) -> DecodedEntity 
     }
 }
 
-const TEST_CARRIERS_CONFIG: &str = r#"
-missile_cooldown = 6.0
-missile_lock_range = 600.0
-
-[assault.torpedo]
-cooldown = 12.0
-lock_range = 680.0
-"#;
-
-fn test_carriers_config() -> toml::Table {
-    TEST_CARRIERS_CONFIG.parse().expect("valid test config")
-}
-
 fn carriers_bot(index: u32) -> SpaceBotAi {
     let mut ai = SpaceBotAi::new(index);
     ai.sync_server_state(Some((8, 3)), Some(&test_carriers_config()));
@@ -887,7 +888,7 @@ fn carriers_aurora_bots_launch_out_of_the_hangar_unharmed() {
         aurora.iter().any(|id| id.0 % 2 == 1),
         "expected odd bay slot"
     );
-    let mut bots: Vec<SpaceBotAi> = aurora.iter().map(|id| SpaceBotAi::new(id.0 + 1)).collect();
+    let mut bots: Vec<SpaceBotAi> = aurora.iter().map(|id| configured_bot(id.0 + 1)).collect();
 
     let snapshot = |sim: &Sim<SpaceRules>| -> Vec<DecodedEntity> {
         ids.iter()
@@ -979,7 +980,7 @@ fn carriers_aurora_bots_relaunch_after_alive_respawn_teleport() {
         .copied()
         .filter(|id| sim.state.ship_of(*id).expect("ship").team == TEAM_AURORA)
         .collect();
-    let mut bots: Vec<SpaceBotAi> = aurora.iter().map(|id| SpaceBotAi::new(id.0 + 1)).collect();
+    let mut bots: Vec<SpaceBotAi> = aurora.iter().map(|id| configured_bot(id.0 + 1)).collect();
 
     let snapshot = |sim: &Sim<SpaceRules>| -> Vec<DecodedEntity> {
         ids.iter()
@@ -1460,7 +1461,7 @@ fn carriers_bots_avoid_bastion_bridge_and_flanks_without_penetrating() {
 
     // Place a fighter outside Bastion's flank heading straight toward the hull toward an enemy on
     // the far side; predictive hull avoidance must steer around.
-    let mut ai = SpaceBotAi::new(2);
+    let mut ai = configured_bot(2);
     let bastion_center = test_map().carrier_origin(Hull::Bastion);
     let mut bot_pos = [
         bastion_center.x + 660.0,
@@ -1575,7 +1576,7 @@ fn carriers_aurora_bomber_with_zero_torpedoes_rearms_without_hull_collision() {
             "Aurora bay {slot} bomber rearm point must lie within RESUPPLY_RANGE (180 m)"
         );
 
-        let mut ai = SpaceBotAi::new(7 + slot);
+        let mut ai = configured_bot(7 + slot);
         ai.clear_launch_phase();
         ai.set_torpedoes_remaining(0);
 
