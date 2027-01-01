@@ -19,12 +19,18 @@ namespace Popgun.Sdk.Tests
         }
 
         [Test]
-        public void SpaceObstaclesAreExportedFromRulesSpace()
+        public void SpaceObstaclesRequireLoadedMap()
         {
-            PopgunObstacle[] obstacles = PopgunClient.GetSpaceObstacles();
-            Assert.IsNotNull(obstacles);
-            Assert.Greater(obstacles.Length, 0, "Expected authoritative obstacles from rules-space.");
-            Assert.Greater(obstacles[0].Radius, 0f);
+            IntPtr handle = NativeBindings.popgun_client_create();
+            Assert.AreNotEqual(IntPtr.Zero, handle);
+            try
+            {
+                Assert.AreEqual(uint.MaxValue, NativeBindings.popgun_space_obstacles(handle, null, 0));
+            }
+            finally
+            {
+                NativeBindings.popgun_client_destroy(handle);
+            }
         }
 
         [Test]
@@ -79,6 +85,25 @@ namespace Popgun.Sdk.Tests
             Vector3 unityPos = PopgunCoords.ServerToUnityPosition(serverPos.x, serverPos.y, serverPos.z);
             Assert.AreEqual(new Vector3(12.5f, -3.25f, 45.0f), unityPos);
             Assert.AreEqual(serverPos, PopgunCoords.UnityToServerPosition(unityPos));
+        }
+
+        [Test]
+        public void MapLoaderInactivityTimerResetsOnProgressAndExpiresOnStall()
+        {
+            float elapsed = 0f;
+            ulong lastBytes = 0;
+
+            Assert.IsFalse(PopgunMapLoader.AdvanceInactivityTimer(ref elapsed, ref lastBytes, 0, 4.0f, 5.0f));
+            Assert.AreEqual(4.0f, elapsed, 0.001f);
+
+            // Progress resets inactivity timer even after accumulating near the timeout.
+            Assert.IsFalse(PopgunMapLoader.AdvanceInactivityTimer(ref elapsed, ref lastBytes, 1024, 4.0f, 5.0f));
+            Assert.AreEqual(0f, elapsed, 0.001f);
+            Assert.AreEqual(1024UL, lastBytes);
+
+            // Stalling at the same byte count for 5s triggers timeout.
+            Assert.IsFalse(PopgunMapLoader.AdvanceInactivityTimer(ref elapsed, ref lastBytes, 1024, 3.0f, 5.0f));
+            Assert.IsTrue(PopgunMapLoader.AdvanceInactivityTimer(ref elapsed, ref lastBytes, 1024, 2.0f, 5.0f));
         }
     }
 }

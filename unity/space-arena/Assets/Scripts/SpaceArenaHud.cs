@@ -33,14 +33,6 @@ namespace Popgun.SpaceArena
             ("S", 180f), ("SW", 225f), ("W", 270f), ("NW", 315f),
         };
 
-        private static readonly (string Tag, Vector3 Pos, Color Col)[] Landmarks =
-        {
-            ("STN", new Vector3(0f, 180f, 1850f), new Color(0.35f, 0.90f, 1.00f, 0.95f)),
-            ("OUT", new Vector3(120f, -160f, -1780f), new Color(0.72f, 0.62f, 1.00f, 0.95f)),
-            ("GATE", new Vector3(1150f, 0f, 0f), new Color(1.00f, 0.82f, 0.25f, 0.95f)),
-            ("REP", new Vector3(-420f, 110f, 1520f), new Color(0.28f, 0.98f, 0.62f, 0.95f)),
-        };
-
         private SpaceArenaGame _game;
         private string _serverAddr = "127.0.0.1:7777";
         private string _playerName = "Maverick";
@@ -395,27 +387,34 @@ namespace Popgun.SpaceArena
 
             if (connected)
             {
-                if (Event.current.type == EventType.Repaint && _glMat != null)
+                if (_game.IsMapReady)
                 {
-                    GL.PushMatrix();
-                    _glMat.SetPass(0);
-                    GL.LoadPixelMatrix(0f, Vw, Vh, 0f);
+                    if (Event.current.type == EventType.Repaint && _glMat != null)
+                    {
+                        GL.PushMatrix();
+                        _glMat.SetPass(0);
+                        GL.LoadPixelMatrix(0f, Vw, Vh, 0f);
+
+                        if (_game.IsCockpitCamera)
+                        {
+                            DrawCockpitGl();
+                        }
+
+                        DrawFlightHudGl();
+                        GL.PopMatrix();
+                    }
 
                     if (_game.IsCockpitCamera)
                     {
-                        DrawCockpitGl();
+                        DrawCockpitLabels();
                     }
 
-                    DrawFlightHudGl();
-                    GL.PopMatrix();
+                    DrawFlightHudLabels(client);
                 }
-
-                if (_game.IsCockpitCamera)
+                else if (!_menuOpen)
                 {
-                    DrawCockpitLabels();
+                    DrawMapLoadingOverlay();
                 }
-
-                DrawFlightHudLabels(client);
             }
 
             if (_showTelemetry)
@@ -888,19 +887,30 @@ namespace Popgun.SpaceArena
                     major ? 1.5f : 1.0f,
                     new Color(0.55f, 0.88f, 0.98f, major ? 0.75f : 0.40f));
             }
+        }
 
-            Vector3 ownPos = _game.OwnPosition;
-            for (int i = 0; i < Landmarks.Length; i++)
+        private void DrawMapLoadingOverlay()
+        {
+            float boxW = 540f;
+            float boxH = _game.HasMapFailed ? 112f : 88f;
+            Rect box = SRect((Vw - boxW) * 0.5f, (Vh - boxH) * 0.5f, boxW, boxH);
+            GUILayout.BeginArea(box, _telemetryCardStyle);
+            if (_game.HasMapFailed)
             {
-                Vector3 to = Landmarks[i].Pos - ownPos;
-                float bearing = NormalizeDegrees(Mathf.Atan2(to.x, to.z) * Mathf.Rad2Deg);
-                float delta = Mathf.DeltaAngle(yaw, bearing);
-                if (Mathf.Abs(delta) <= 74f)
+                string detail = string.IsNullOrEmpty(_game.MapStatusText) ? "unknown error" : _game.MapStatusText;
+                GUILayout.Label($"MAP LOAD ERROR: {detail}", _errorStyle);
+                GUILayout.Space(SVal(6f));
+                GUILayout.Label("Press [ESC] for Menu", _subTitleStyle);
+            }
+            else
+            {
+                GUILayout.Label("LOADING MAP...", _titleStyle);
+                if (!string.IsNullOrEmpty(_game.MapStatusText))
                 {
-                    float x = cx + (delta / 75f) * (halfW - 12f);
-                    DrawDiamond(new Vector2(x, topY + 7f), 3.6f, 1.5f, Landmarks[i].Col);
+                    GUILayout.Label(_game.MapStatusText, _subTitleStyle);
                 }
             }
+            GUILayout.EndArea();
         }
 
         private void DrawEnemyIndicatorsGl(Vector2 center)
@@ -1234,11 +1244,9 @@ namespace Popgun.SpaceArena
             Rect wpnBar = new Rect(r.x + 12f, r.y + r.height - 46f, r.width - 24f, 10f);
             DrawRect(wpnBar, new Color(0.08f, 0.14f, 0.22f, 0.92f));
             float readyFrac = 1f - Mathf.Clamp01(_game.FireCooldownRemaining / SpaceArenaGame.BaseFireCooldown);
-            Color wpnCol = _game.OverdriveTimer > 0f
-                ? new Color(1.0f, 0.84f, 0.24f, 0.96f)
-                : (_game.WeaponFlashTimer > 0f
-                    ? new Color(0.45f, 1.0f, 0.88f, 0.98f)
-                    : new Color(0.28f, 0.86f, 1.0f, 0.92f));
+            Color wpnCol = _game.WeaponFlashTimer > 0f
+                ? new Color(0.45f, 1.0f, 0.88f, 0.98f)
+                : new Color(0.28f, 0.86f, 1.0f, 0.92f);
             DrawRect(new Rect(wpnBar.x + 1f, wpnBar.y + 1f, (wpnBar.width - 2f) * readyFrac, wpnBar.height - 2f), wpnCol);
         }
 
@@ -1253,11 +1261,10 @@ namespace Popgun.SpaceArena
             float cx = w * 0.5f;
             float cy = h * 0.5f;
 
-            string overdriveTag = _game.OverdriveTimer > 0f ? $"   |   OVERDRIVE {_game.OverdriveTimer:0.0}s" : string.Empty;
             string matchTag = _game.IsMatchingSpeed ? "   |   MATCH SPD" : string.Empty;
             GUI.Label(
                 SRect(14f, 6f, w * 0.58f, 22f),
-                $"PILOT #{client.PlayerId}   |   K/D {_game.Kills}/{_game.Deaths}   |   SPD {_game.LocalSpeed:0} m/s   |   CONTACTS {_game.ActiveEnemies.Count}{matchTag}{overdriveTag}",
+                $"PILOT #{client.PlayerId}   |   K/D {_game.Kills}/{_game.Deaths}   |   SPD {_game.LocalSpeed:0} m/s   |   CONTACTS {_game.ActiveEnemies.Count}{matchTag}",
                 _hudSmallLeft);
 
             GUI.Label(
@@ -1479,9 +1486,7 @@ namespace Popgun.SpaceArena
                     _mfdHeaderStyle);
             }
 
-            string wpnState = _game.OverdriveTimer > 0f
-                ? $"TWIN PULSE: OVERDRIVE 2X ({_game.OverdriveTimer:0.0}s)"
-                : (_game.WeaponFlashTimer > 0f ? "TWIN PULSE: FIRING" : "TWIN PULSE: READY");
+            string wpnState = _game.WeaponFlashTimer > 0f ? "TWIN PULSE: FIRING" : "TWIN PULSE: READY";
             GUI.Label(SRect(right.x + 12f, right.yMax - 84f, right.width - 24f, 18f), wpnState, _mfdHeaderStyle);
 
             string mslMfd = _game.MissileReloadRemaining > 0f

@@ -13,7 +13,7 @@ namespace Popgun.SpaceArena
     /// <summary>
     /// Authoritative Space Arena controller for Unity 6 (URP).
     /// Drives 3D .glb ship visuals, 6DoF Virtual Joystick flight, BFM dogfighting twin-lasers,
-    /// spark/explosion VFX, Overdrive/Repair/OOB arena triggers, Chase + Cockpit cameras,
+    /// spark/explosion VFX, FastDL map loading, OOB arena bounds, Chase + Cockpit cameras,
     /// CC0 music/SFX mixing, and optional /matchmake server discovery.
     /// </summary>
     public sealed class SpaceArenaGame : MonoBehaviour
@@ -258,7 +258,8 @@ namespace Popgun.SpaceArena
         private float _shieldFlash;
         private float _damageFlash;
         private float _camShake;
-        private float _overdriveTimer;
+        private readonly PopgunMapLoader _mapLoader = new PopgunMapLoader();
+        private ulong _builtMapGeneration;
         private float _bannerTimer;
         private string _bannerText = string.Empty;
         private bool _bannerIsRepair;
@@ -271,10 +272,8 @@ namespace Popgun.SpaceArena
         private Material _plumeBotMat;
         private Material _plumeRemoteMat;
         private Material _laserPlayerMat;
-        private Material _laserOverdriveMat;
         private Material _laserBotMat;
         private Material _laserSheathPlayerMat;
-        private Material _laserSheathOverdriveMat;
         private Material _laserSheathBotMat;
         private Material _sparkCyanMat;
         private Material _sparkEmeraldMat;
@@ -302,7 +301,9 @@ namespace Popgun.SpaceArena
         public bool IsBoosting { get; private set; }
         public bool IsPlayerDead => _playerDead;
         public float PlayerRespawnTimer => _playerRespawnTimer;
-        public float OverdriveTimer => _overdriveTimer;
+        public bool IsMapReady => _mapLoader.IsMapReady;
+        public bool HasMapFailed => _mapLoader.HasMapFailed;
+        public string MapStatusText => _mapLoader.StatusText;
         public float BannerTimer => _bannerTimer;
         public string BannerText => _bannerText;
         public bool BannerIsRepair => _bannerIsRepair;
@@ -906,12 +907,30 @@ namespace Popgun.SpaceArena
         {
             float dt = Mathf.Clamp(Time.deltaTime, 0.0001f, 0.1f);
 
-            if (Input.GetKeyDown(KeyCode.V) && _client.IsConnected && !_hud.IsMenuOpen)
+            bool connected = _client.IsConnected;
+            _mapLoader.Tick(_client, dt);
+
+            if (connected && _mapLoader.IsMapReady)
+            {
+                if (_mapLoader.LoadedGeneration != _builtMapGeneration)
+                {
+                    _builtMapGeneration = _mapLoader.LoadedGeneration;
+                    _environment.BuildMapObstacles(_client.GetSpaceObstacles());
+                    LogTelemetryEvent($"Map loaded ({_environment.Obstacles.Count} obstacles)");
+                }
+            }
+            else if (_builtMapGeneration != 0UL)
+            {
+                _builtMapGeneration = 0UL;
+                _environment.ClearMapObstacles();
+            }
+
+            bool mapReady = _mapLoader.IsMapReady;
+            if (Input.GetKeyDown(KeyCode.V) && connected && mapReady && !_hud.IsMenuOpen)
             {
                 _cockpitCamera = !_cockpitCamera;
             }
 
-            bool connected = _client.IsConnected;
             if (connected != _wasConnected)
             {
                 _wasConnected = connected;
@@ -947,8 +966,8 @@ namespace Popgun.SpaceArena
                 LogTelemetryEvent($"Welcome owner=#{welcomeEnt.Owner} entity={welcomeEnt.Id} tick={_client.SnapshotTick}");
             }
 
-            bool inArena = connected && !_hud.IsMenuOpen;
-            _audio.SetGameplayMode(connected);
+            bool inArena = connected && mapReady && !_hud.IsMenuOpen;
+            _audio.SetGameplayMode(connected && mapReady);
             if (!connected)
             {
                 _hasServerBaseline = false;
@@ -1046,7 +1065,6 @@ namespace Popgun.SpaceArena
             _pendingLocalDamage = 0f;
             _shieldFlash = 0f;
             _damageFlash = 0f;
-            _overdriveTimer = 0f;
             _bannerTimer = 0f;
             _oobWarningSeconds = 0f;
             _isOutOfBounds = false;
@@ -1234,10 +1252,8 @@ namespace Popgun.SpaceArena
             _plumeRemoteMat = MakeAdditiveGlowMat(new Color(0.32f, 0.78f, 1.00f, 0.38f));
 
             _laserPlayerMat = MakeHdrMat(lit, new Color(0.52f, 1.00f, 0.92f), 5.8f);
-            _laserOverdriveMat = MakeHdrMat(lit, new Color(1.00f, 0.90f, 0.36f), 6.2f);
             _laserBotMat = MakeHdrMat(lit, new Color(1.00f, 0.32f, 0.44f), 5.4f);
             _laserSheathPlayerMat = MakeAdditiveGlowMat(new Color(0.18f, 0.98f, 0.84f, 0.36f));
-            _laserSheathOverdriveMat = MakeAdditiveGlowMat(new Color(1.00f, 0.82f, 0.20f, 0.40f));
             _laserSheathBotMat = MakeAdditiveGlowMat(new Color(1.00f, 0.18f, 0.32f, 0.36f));
 
             _sparkCyanMat = MakeHdrMat(lit, new Color(0.28f, 0.92f, 1.00f), 5.6f);
@@ -1345,7 +1361,6 @@ namespace Popgun.SpaceArena
             _camShake = Mathf.Max(0f, _camShake - dt * 2.4f);
             _playerHitIframe = Mathf.Max(0f, _playerHitIframe - dt);
             _pendingLocalDamage = Mathf.Max(0f, _pendingLocalDamage - dt * 8f);
-            _overdriveTimer = Mathf.Max(0f, _overdriveTimer - dt);
             _bannerTimer = Mathf.Max(0f, _bannerTimer - dt);
             _fullStopTimer = Mathf.Max(0f, _fullStopTimer - dt);
             _missileCooldownTimer = Mathf.Max(0f, _missileCooldownTimer - dt);
@@ -1607,8 +1622,7 @@ namespace Popgun.SpaceArena
 
         private void FirePlayerTwinLasers(Quaternion aimRot, Quaternion hullRot)
         {
-            float cd = _overdriveTimer > 0f ? BaseFireCooldown * 0.5f : BaseFireCooldown;
-            _fireCooldown = cd;
+            _fireCooldown = BaseFireCooldown;
             _weaponFlashTimer = 0.09f;
 
             float gx = Mathf.Clamp(_vjoy.x / VJoyMaxRadius, -1f, 1f) * 0.16f;
@@ -1619,8 +1633,8 @@ namespace Popgun.SpaceArena
             Vector3 fwd = hullRot * Vector3.forward;
             Vector3 up = hullRot * Vector3.up;
 
-            Material coreMat = _overdriveTimer > 0f ? _laserOverdriveMat : _laserPlayerMat;
-            Material sheathMat = _overdriveTimer > 0f ? _laserSheathOverdriveMat : _laserSheathPlayerMat;
+            Material coreMat = _laserPlayerMat;
+            Material sheathMat = _laserSheathPlayerMat;
             ulong ownId = _client.TryGetLocalPlayerEntity(out PopgunEntity own) ? own.Id : 0UL;
             float boltSpd = PlayerEffectiveBoltSpeed;
 
@@ -1997,7 +2011,7 @@ namespace Popgun.SpaceArena
 
         private void CheckArenaInteractions(float dt)
         {
-            if (!_hasLocalPos || !_client.IsConnected || _playerDead)
+            if (!_hasLocalPos || !_client.IsConnected || !_mapLoader.IsMapReady || _playerDead)
             {
                 _isOutOfBounds = false;
                 _oobWarningSeconds = 0f;
@@ -2012,37 +2026,25 @@ namespace Popgun.SpaceArena
                 SpawnSparkBurst(_localCurrPos, _sparkGoldMat, 10);
             }
 
-            _environment.CheckPlayerTriggers(_localCurrPos, out bool overdrive, out bool repair);
-            if (overdrive)
+            if (_client.TryGetArenaRadius(out float arenaRadius) == 1 && arenaRadius > 0f)
             {
-                _overdriveTimer = 6.0f;
-                _bannerText = "OVERDRIVE GATE — 2X FIRE RATE (6.0s)";
-                _bannerIsRepair = false;
-                _bannerTimer = 2.8f;
-                _audio.PlayHit(0.70f, 0.15f);
-            }
-
-            if (repair)
-            {
-                float maxHull = _hasServerBaseline ? Mathf.Min(PlayerMaxHp, _lastServerHull) : PlayerMaxHp;
-                _playerShield = Mathf.Min(PlayerMaxShield, _playerShield + 50f);
-                _playerHp = Mathf.Min(maxHull, _playerHp + 35f);
-                _bannerText = "REPAIR BEACON — +50 SHIELD / +35 HULL";
-                _bannerIsRepair = true;
-                _bannerTimer = 2.6f;
-                _audio.PlayShieldHit(0.70f, 0.08f);
-            }
-
-            float distFromOrigin = _localCurrPos.magnitude;
-            if (distFromOrigin > SpaceArenaEnvironment.ArenaBoundaryRadius)
-            {
-                _isOutOfBounds = true;
-                _oobWarningSeconds = Mathf.Max(0f, _oobWarningSeconds == 0f ? 5.0f : _oobWarningSeconds - dt);
-            }
-            else if (distFromOrigin > SpaceArenaEnvironment.ArenaWarnRadius)
-            {
-                _isOutOfBounds = true;
-                _oobWarningSeconds = 5.0f;
+                float distFromOrigin = _localCurrPos.magnitude;
+                float warnRadius = arenaRadius * 0.9f;
+                if (distFromOrigin > arenaRadius)
+                {
+                    _isOutOfBounds = true;
+                    _oobWarningSeconds = Mathf.Max(0f, _oobWarningSeconds == 0f ? 5.0f : _oobWarningSeconds - dt);
+                }
+                else if (distFromOrigin > warnRadius)
+                {
+                    _isOutOfBounds = true;
+                    _oobWarningSeconds = 5.0f;
+                }
+                else
+                {
+                    _isOutOfBounds = false;
+                    _oobWarningSeconds = 0f;
+                }
             }
             else
             {
@@ -2457,7 +2459,7 @@ namespace Popgun.SpaceArena
             else
             {
                 _audio.PlayHit(0.88f, 0.08f);
-                SpawnSparkBurst(hitPos, _overdriveTimer > 0f ? _sparkGoldMat : _sparkEmeraldMat, 14);
+                SpawnSparkBurst(hitPos, _sparkEmeraldMat, 14);
             }
 
             if (target.Hp <= 0f)
@@ -3110,6 +3112,7 @@ namespace Popgun.SpaceArena
         private void OnDestroy()
         {
             Application.deepLinkActivated -= OnDeepLinkActivated;
+            _mapLoader.Dispose();
 
             foreach (KeyValuePair<ulong, ShipVisual> kv in _ships)
             {
@@ -3149,10 +3152,8 @@ namespace Popgun.SpaceArena
             DestroyMaterial(ref _plumeBotMat);
             DestroyMaterial(ref _plumeRemoteMat);
             DestroyMaterial(ref _laserPlayerMat);
-            DestroyMaterial(ref _laserOverdriveMat);
             DestroyMaterial(ref _laserBotMat);
             DestroyMaterial(ref _laserSheathPlayerMat);
-            DestroyMaterial(ref _laserSheathOverdriveMat);
             DestroyMaterial(ref _laserSheathBotMat);
             DestroyMaterial(ref _sparkCyanMat);
             DestroyMaterial(ref _sparkEmeraldMat);

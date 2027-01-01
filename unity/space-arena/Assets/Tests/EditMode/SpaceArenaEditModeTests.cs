@@ -1,4 +1,6 @@
+using System.Reflection;
 using NUnit.Framework;
+using Popgun.Sdk;
 using UnityEditor;
 using UnityEngine;
 
@@ -177,7 +179,7 @@ namespace Popgun.SpaceArena.Tests
         }
 
         [Test]
-        public void Environment_BuildArena_PopulatesObstaclesRaycastsAndTriggers()
+        public void Environment_BuildMapObstacles_BuildsVisualsCollidersAndHasNoLegacyBuilders()
         {
             var root = new GameObject("EnvTestRoot");
             try
@@ -185,35 +187,55 @@ namespace Popgun.SpaceArena.Tests
                 var env = root.AddComponent<SpaceArenaEnvironment>();
                 env.BuildArena();
 
-                Assert.AreEqual(35, env.Obstacles.Count, "Expected 35 authoritative arena obstacle spheres");
+                Assert.AreEqual(0, env.Obstacles.Count, "BuildArena must not populate hardcoded obstacles");
+                Assert.AreEqual(0, env.ObstacleVisualCount, "BuildArena must not spawn hardcoded obstacle visuals");
 
-                // Orbital Relay Station center at (0, 180, 1850) with radius 42m should block a segment across it.
+                var obstacles = new[]
+                {
+                    new PopgunObstacle { X = 120f, Y = 40f, Z = 250f, Radius = 25f },
+                    new PopgunObstacle { X = -300f, Y = -20f, Z = -180f, Radius = 18f },
+                    new PopgunObstacle { X = 0f, Y = 10f, Z = 500f, Radius = 30f },
+                };
+                env.BuildMapObstacles(obstacles);
+
+                Assert.AreEqual(obstacles.Length, env.Obstacles.Count, "Expected one obstacle entry per injected obstacle");
+                Assert.AreEqual(obstacles.Length, env.ObstacleVisualCount, "Expected one visual per injected obstacle");
+
+                Vector3 expectedPos = PopgunCoords.ServerToUnityPosition(obstacles[2]);
                 bool hit = env.RaycastObstacle(
-                    new Vector3(0f, 180f, 1750f),
-                    new Vector3(0f, 180f, 1950f),
+                    expectedPos + new Vector3(0f, 0f, -80f),
+                    expectedPos + new Vector3(0f, 0f, 80f),
                     out Vector3 hitPoint);
-                Assert.IsTrue(hit, "Segment piercing Orbital Station must be blocked");
-                Assert.Less(hitPoint.z, 1815f);
+                Assert.IsTrue(hit, "Segment piercing injected obstacle must be blocked");
+                Assert.Less(hitPoint.z, expectedPos.z);
 
-                // Clear open space near origin should not hit any obstacle.
                 bool clearHit = env.RaycastObstacle(
                     new Vector3(0f, 0f, -50f),
                     new Vector3(0f, 0f, 50f),
                     out _);
-                Assert.IsFalse(clearHit, "Open spawn corridor should not hit an obstacle");
+                Assert.IsFalse(clearHit, "Open corridor should not hit an injected obstacle");
 
-                // Overdrive Gate #2 sits at (1150, 0, 0): flying through triggers Overdrive once, then enters cooldown.
-                env.CheckPlayerTriggers(new Vector3(1150f, 0f, 0f), out bool od1, out bool rep1);
-                Assert.IsTrue(od1, "Flying through Overdrive Gate should trigger Overdrive");
-                Assert.IsFalse(rep1);
+                env.BuildMapObstacles(new[] { obstacles[0] });
+                Assert.AreEqual(1, env.Obstacles.Count, "Rebuilding map obstacles should replace previous set");
+                Assert.AreEqual(1, env.ObstacleVisualCount, "Rebuilding map obstacles should replace previous visuals");
 
-                env.CheckPlayerTriggers(new Vector3(1150f, 0f, 0f), out bool od2, out _);
-                Assert.IsFalse(od2, "Gate cooldown should suppress immediate re-trigger");
-
-                // Repair Beacon #0 sits at (-420, 110, 1520).
-                env.CheckPlayerTriggers(new Vector3(-420f, 110f, 1520f), out bool od3, out bool rep3);
-                Assert.IsFalse(od3);
-                Assert.IsTrue(rep3, "Flying near Repair Beacon should trigger hull repair");
+                const BindingFlags allMembers = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+                string[] removedLegacyMethods =
+                {
+                    "BuildOrbitalStation",
+                    "BuildSouthOutpost",
+                    "BuildOverdriveGates",
+                    "BuildRepairBeacons",
+                    "BuildAsteroidField",
+                    "AddAuthoritativeFallbackObstacles",
+                    "CheckPlayerTriggers",
+                };
+                foreach (string methodName in removedLegacyMethods)
+                {
+                    Assert.IsNull(
+                        typeof(SpaceArenaEnvironment).GetMethod(methodName, allMembers),
+                        $"Legacy method {methodName} must be removed");
+                }
             }
             finally
             {

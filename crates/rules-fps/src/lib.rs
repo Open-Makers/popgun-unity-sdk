@@ -282,35 +282,10 @@ impl FpsMap {
         h
     }
 
-    pub fn default_arena() -> Self {
-        Self {
-            name: "arena-default".into(),
-            half_extent: 40.0,
-            obstacles: vec![
-                // Center cover pillar
-                Aabb::new(Vec3::new(-2.0, 0.0, -2.0), Vec3::new(2.0, 3.0, 2.0)),
-                // Raised side platform
-                Aabb::new(Vec3::new(8.0, 0.0, -4.0), Vec3::new(14.0, 1.2, 4.0)),
-            ],
-            spawns: vec![
-                SpawnPoint {
-                    position: [-15.0, 0.0, -15.0],
-                    team: 1,
-                },
-                SpawnPoint {
-                    position: [-15.0, 0.0, 15.0],
-                    team: 1,
-                },
-                SpawnPoint {
-                    position: [15.0, 0.0, 15.0],
-                    team: 2,
-                },
-                SpawnPoint {
-                    position: [15.0, 0.0, -15.0],
-                    team: 2,
-                },
-            ],
-        }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_fixture() -> Self {
+        Self::from_toml(include_str!("../../../maps/arena.toml"))
+            .expect("maps/arena.toml test fixture must parse and validate")
     }
 }
 
@@ -383,7 +358,8 @@ impl FpsConfig {
             .map_or_else(|| self.map.content_hash(), |g| g.content_hash)
     }
 
-    pub fn validate(&self) -> Result<(), String> {
+    /// Validates scalar gameplay parameters without requiring a loaded map.
+    pub fn validate_params(&self) -> Result<(), String> {
         check_positive("walk_speed", self.walk_speed)?;
         check_positive("sprint_speed", self.sprint_speed)?;
         check_positive("crouch_speed", self.crouch_speed)?;
@@ -431,6 +407,11 @@ impl FpsConfig {
         if self.score_limit == 0 {
             return Err("score_limit must be > 0".into());
         }
+        Ok(())
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        self.validate_params()?;
         self.map.validate().map_err(|e| format!("map: {e}"))?;
         if self.capsule_radius >= self.map.half_extent {
             return Err(format!(
@@ -439,6 +420,14 @@ impl FpsConfig {
             ));
         }
         Ok(())
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_fixture() -> Self {
+        Self {
+            map: FpsMap::test_fixture(),
+            ..Self::default()
+        }
     }
 }
 
@@ -480,7 +469,12 @@ impl Default for FpsConfig {
             respawn_delay_secs: 3.0,
             max_rewind_ms: 200,
             score_limit: 50,
-            map: FpsMap::default_arena(),
+            map: FpsMap {
+                name: String::new(),
+                half_extent: 40.0,
+                obstacles: Vec::new(),
+                spawns: Vec::new(),
+            },
             geometry: None,
         }
     }
@@ -1483,7 +1477,7 @@ mod tests {
 
     #[test]
     fn write_read_entity_roundtrip() {
-        let mut sim = Sim::<FpsRules>::new(&MapData::default(), FpsConfig::default(), 7, 128);
+        let mut sim = Sim::<FpsRules>::new(&MapData::default(), FpsConfig::test_fixture(), 7, 128);
         sim.join(PlayerId(1), &JoinData::default());
         let id = sim.state.players[&PlayerId(1)];
         let mut w = FieldWriter::default();
@@ -1499,7 +1493,7 @@ mod tests {
 
     #[test]
     fn grounded_movement_jump_air_control_and_capsule_wall_collision() {
-        let mut sim = Sim::<FpsRules>::new(&MapData::default(), FpsConfig::default(), 7, 128);
+        let mut sim = Sim::<FpsRules>::new(&MapData::default(), FpsConfig::test_fixture(), 7, 128);
         sim.join(PlayerId(1), &JoinData::default());
         let ent = sim.state.players[&PlayerId(1)];
 
@@ -1543,7 +1537,7 @@ mod tests {
 
     #[test]
     fn hitscan_headshot_rewind_at_100ms_rtt_and_tdm_scoring() {
-        let mut sim = Sim::<FpsRules>::new(&MapData::default(), FpsConfig::default(), 42, 128);
+        let mut sim = Sim::<FpsRules>::new(&MapData::default(), FpsConfig::test_fixture(), 42, 128);
         sim.join(PlayerId(1), &JoinData::default()); // team 1
         sim.join(PlayerId(2), &JoinData::default()); // team 2
         let shooter = sim.state.players[&PlayerId(1)];
@@ -1657,7 +1651,7 @@ team = 2
 
     #[test]
     fn fps_map_content_hash_is_deterministic_and_sensitive_to_changes() {
-        let base = FpsMap::default_arena();
+        let base = FpsMap::test_fixture();
         assert_eq!(base.content_hash(), base.content_hash());
 
         let mut changed_obstacle = base.clone();
@@ -1707,7 +1701,7 @@ team = 0
 
     #[test]
     fn shot_seq_increments_on_accepted_fire_and_serializes_at_byte_28() {
-        let mut sim = Sim::<FpsRules>::new(&MapData::default(), FpsConfig::default(), 9, 128);
+        let mut sim = Sim::<FpsRules>::new(&MapData::default(), FpsConfig::test_fixture(), 9, 128);
         sim.join(PlayerId(1), &JoinData::default());
         let ent = sim.state.players[&PlayerId(1)];
 
@@ -1737,7 +1731,7 @@ team = 0
 
     #[test]
     fn weapon_and_character_persist_across_default_input_and_cutlass_respects_range() {
-        let mut sim = Sim::<FpsRules>::new(&MapData::default(), FpsConfig::default(), 11, 128);
+        let mut sim = Sim::<FpsRules>::new(&MapData::default(), FpsConfig::test_fixture(), 11, 128);
         sim.join(PlayerId(1), &JoinData::default());
         sim.join(PlayerId(2), &JoinData::default());
         let p1 = sim.state.players[&PlayerId(1)];
@@ -1852,7 +1846,7 @@ team = 0
     #[test]
     fn blacktide_pgmap_validates_spawns_decks_ramps_bulwarks_and_kill_trigger() {
         let path =
-            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("maps/blacktide.pgmap");
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../maps/blacktide.pgmap");
         let bytes = std::fs::read(&path).expect("blacktide.pgmap must exist");
         let pg = pgmap::PgMap::decode(&bytes).expect("blacktide.pgmap must decode");
         let geom = pgmap::MapGeometry::build(&pg).expect("blacktide BVH must build");
@@ -2028,7 +2022,7 @@ team = 0
     #[test]
     fn blacktide_pgmap_doors_brig_bars_hammocks_and_companionways() {
         let path =
-            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("maps/blacktide.pgmap");
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../maps/blacktide.pgmap");
         let bytes = std::fs::read(&path).expect("blacktide.pgmap must exist");
         let pg = pgmap::PgMap::decode(&bytes).expect("blacktide.pgmap must decode");
         let geom = pgmap::MapGeometry::build(&pg).expect("blacktide BVH must build");
@@ -2222,7 +2216,7 @@ team = 0
 
     #[test]
     fn pvp_horizontal_separation_pushes_overlapping_players_apart_without_wall_tunneling() {
-        let mut cfg = FpsConfig::default();
+        let mut cfg = FpsConfig::test_fixture();
         cfg.map.half_extent = 10.0;
         cfg.map.obstacles = vec![Aabb::new(
             Vec3::new(-1.0, 0.0, -5.0),
@@ -2318,7 +2312,7 @@ team = 0
 
     #[test]
     fn crouch_slows_movement_and_overrides_sprint() {
-        let mut cfg = FpsConfig::default();
+        let mut cfg = FpsConfig::test_fixture();
         cfg.map.obstacles.clear();
         assert!(
             cfg.crouch_speed < 0.45 * cfg.walk_speed,
@@ -2372,7 +2366,7 @@ team = 0
 
     #[test]
     fn crouch_stand_up_blocked_under_low_obstacle_then_uncrouches_outside() {
-        let mut cfg = FpsConfig::default();
+        let mut cfg = FpsConfig::test_fixture();
         cfg.map.obstacles = vec![Aabb::new(
             Vec3::new(-1.5, 1.45, -1.5),
             Vec3::new(1.5, 1.90, 1.5),
@@ -2413,7 +2407,7 @@ team = 0
 
     #[test]
     fn crouched_target_ducks_standing_headshot_and_takes_crouched_headshot() {
-        let mut cfg = FpsConfig::default();
+        let mut cfg = FpsConfig::test_fixture();
         cfg.map.obstacles.clear();
         let mut sim = Sim::<FpsRules>::new(&MapData::default(), cfg.clone(), 33, 128);
         sim.join(PlayerId(1), &JoinData::default());
@@ -2506,7 +2500,7 @@ team = 0
 
     #[test]
     fn write_and_read_entity_round_trips_alive_and_crouched_in_31_bytes() {
-        let mut sim = Sim::<FpsRules>::new(&MapData::default(), FpsConfig::default(), 34, 128);
+        let mut sim = Sim::<FpsRules>::new(&MapData::default(), FpsConfig::test_fixture(), 34, 128);
         sim.join(PlayerId(1), &JoinData::default());
         let p1 = sim.state.players[&PlayerId(1)];
 
@@ -2539,22 +2533,56 @@ team = 0
     }
 
     #[test]
+    fn arena_toml_fixture_matches_expected_geometry_and_spawns() {
+        let from_file = FpsMap::test_fixture();
+
+        assert_eq!(from_file.name, "arena-default");
+        assert_eq!(from_file.half_extent.to_bits(), 40.0_f32.to_bits());
+        let expected_obstacles = [
+            Aabb::new(Vec3::new(-2.0, 0.0, -2.0), Vec3::new(2.0, 3.0, 2.0)),
+            Aabb::new(Vec3::new(8.0, 0.0, -4.0), Vec3::new(14.0, 1.2, 4.0)),
+        ];
+        assert_eq!(from_file.obstacles.len(), expected_obstacles.len());
+        for (a, b) in from_file.obstacles.iter().zip(&expected_obstacles) {
+            for (x, y) in a.min.iter().zip(&b.min) {
+                assert_eq!(x.to_bits(), y.to_bits());
+            }
+            for (x, y) in a.max.iter().zip(&b.max) {
+                assert_eq!(x.to_bits(), y.to_bits());
+            }
+        }
+        let expected_spawns = [
+            ([-15.0_f32, 0.0, -15.0], 1_u8),
+            ([-15.0, 0.0, 15.0], 1),
+            ([15.0, 0.0, 15.0], 2),
+            ([15.0, 0.0, -15.0], 2),
+        ];
+        assert_eq!(from_file.spawns.len(), expected_spawns.len());
+        for (s, (pos, team)) in from_file.spawns.iter().zip(&expected_spawns) {
+            for (x, y) in s.position.iter().zip(pos) {
+                assert_eq!(x.to_bits(), y.to_bits());
+            }
+            assert_eq!(s.team, *team);
+        }
+    }
+
+    #[test]
     fn config_validate_default_and_invalid_cases() {
-        assert!(FpsConfig::default().validate().is_ok());
+        assert!(FpsConfig::test_fixture().validate().is_ok());
 
         let cfg = FpsConfig {
             walk_speed: 0.0,
-            ..Default::default()
+            ..FpsConfig::test_fixture()
         };
         let err = cfg.validate().unwrap_err();
         assert!(err.contains("walk_speed"), "unexpected err: {err}");
 
-        let mut cfg = FpsConfig::default();
+        let mut cfg = FpsConfig::test_fixture();
         cfg.map.spawns.clear();
         let err = cfg.validate().unwrap_err();
         assert!(err.contains("map"), "unexpected err: {err}");
 
-        let mut cfg = FpsConfig::default();
+        let mut cfg = FpsConfig::test_fixture();
         cfg.capsule_radius = cfg.map.half_extent;
         let err = cfg.validate().unwrap_err();
         assert!(err.contains("capsule_radius"), "unexpected err: {err}");

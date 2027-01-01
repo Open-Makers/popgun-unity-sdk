@@ -75,7 +75,8 @@ namespace Popgun.Sdk
     /// </summary>
     public static class NativeBindings
     {
-        public const uint ExpectedAbiVersion = 2;
+        public const uint ExpectedAbiVersion = 3;
+        public const byte SpaceNoMap = 2;
         private const string LibName = "popgun_unity";
 
         [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
@@ -186,6 +187,33 @@ namespace Popgun.Sdk
         public static extern ushort popgun_client_get_map_epoch(IntPtr client);
 
         [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern uint popgun_client_get_map_file_url(IntPtr client, [Out] byte[] buf, uint cap);
+
+        [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern uint popgun_client_get_map_file_sha256(IntPtr client, [Out] byte[] buf, uint cap);
+
+        [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern uint popgun_client_get_map_file_size(IntPtr client);
+
+        [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern byte popgun_client_verify_map_file(IntPtr client, byte[] data, uint len);
+
+        [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern byte popgun_client_set_map_bytes(IntPtr client, byte[] data, uint len);
+
+        [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern byte popgun_client_get_config_f64(
+            IntPtr client,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string key,
+            out double value);
+
+        [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern byte popgun_client_get_space_ammo(
+            IntPtr client,
+            out byte missiles,
+            out byte torpedoes);
+
+        [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
         public static extern uint popgun_client_get_entities(
             IntPtr client,
             [Out] PopgunEntity[] outBuf,
@@ -195,7 +223,46 @@ namespace Popgun.Sdk
         public static extern byte popgun_client_get_net_stats(IntPtr client, out PopgunNetStats outStats);
 
         [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-        public static extern uint popgun_space_obstacles([Out] PopgunObstacle[] outBuf, uint maxCount);
+        public static extern uint popgun_space_obstacles(IntPtr client, [Out] PopgunObstacle[] outBuf, uint maxCount);
+
+        [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern byte popgun_space_can_request_dock(IntPtr client, byte team, float x, float y, float z);
+
+        [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern byte popgun_space_carrier_contact(
+            IntPtr client,
+            float fromX, float fromY, float fromZ,
+            float toX, float toY, float toZ,
+            [Out] float[] outPosXyz,
+            [Out] float[] outNormalXyz);
+
+        [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern byte popgun_space_carrier_raycast(
+            IntPtr client,
+            float[] fromXyz,
+            float[] toXyz,
+            [Out] float[] outHitXyz,
+            [Out] float[] outNormalXyz,
+            out byte outTeam);
+
+        [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern byte popgun_space_subsystem_mount_normal(
+            IntPtr client,
+            float x, float y, float z,
+            [Out] float[] outNormalXyz);
+
+        [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern byte popgun_space_carrier_pose(
+            IntPtr client,
+            byte team,
+            [Out] float[] outOriginXyz,
+            out float outYawRad);
+
+        [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern byte popgun_space_is_in_resupply_zone(IntPtr client, byte team, float x, float y, float z);
+
+        [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern byte popgun_space_arena_radius(IntPtr client, out float outM);
 
         /// <summary>
         /// Verifies the loaded native plugin matches the C# ABI version and blittable struct sizes.

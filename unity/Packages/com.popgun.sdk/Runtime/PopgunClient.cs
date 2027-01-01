@@ -18,7 +18,7 @@ namespace Popgun.Sdk
         private IntPtr _handle = IntPtr.Zero;
         private PopgunEntity[] _entityBuffer = new PopgunEntity[64];
         private int _entityCount;
-        private readonly byte[] _textBuffer = new byte[512];
+        private readonly byte[] _textBuffer = new byte[2048];
         private PopgunNetStats _netStats;
 
         public bool IsNativeReady => _handle != IntPtr.Zero;
@@ -34,6 +34,9 @@ namespace Popgun.Sdk
 
         public string StatusText => ReadNativeString(NativeBindings.popgun_client_get_status_text);
         public string MapName => ReadNativeString(NativeBindings.popgun_client_get_map_name);
+        public string MapFileUrl => ReadNativeString(NativeBindings.popgun_client_get_map_file_url);
+        public string MapFileSha256 => ReadNativeString(NativeBindings.popgun_client_get_map_file_sha256);
+        public uint MapFileSize => _handle != IntPtr.Zero ? NativeBindings.popgun_client_get_map_file_size(_handle) : 0;
 
         private void Awake()
         {
@@ -210,24 +213,95 @@ namespace Popgun.Sdk
         }
 
         /// <summary>
-        /// Reads the authoritative space arena obstacle layout directly from <c>rules-space</c>.
+        /// Verifies downloaded map bytes against the server-announced size and SHA-256.
+        /// Returns 0 on success, 1 when no map file was announced, 2 on size mismatch,
+        /// 3 on SHA-256 mismatch, 4 on invalid args.
         /// </summary>
-        public static PopgunObstacle[] GetSpaceObstacles()
+        public byte VerifyMapFile(byte[] bytes)
         {
-            uint total = NativeBindings.popgun_space_obstacles(null, 0);
-            if (total == 0)
+            if (_handle == IntPtr.Zero || bytes == null)
+            {
+                return 4;
+            }
+
+            return NativeBindings.popgun_client_verify_map_file(_handle, bytes, (uint)bytes.Length);
+        }
+
+        /// <summary>
+        /// Parses, validates, and stores downloaded map bytes on the native client.
+        /// Returns 0 on success, 1 on parse/validate error, 2 on hash mismatch, 4 on invalid args.
+        /// </summary>
+        public byte SetMapBytes(byte[] bytes)
+        {
+            if (_handle == IntPtr.Zero || bytes == null)
+            {
+                return 4;
+            }
+
+            return NativeBindings.popgun_client_set_map_bytes(_handle, bytes, (uint)bytes.Length);
+        }
+
+        /// <summary>
+        /// Reads the space obstacle layout from the client's loaded map (empty when no map is loaded).
+        /// </summary>
+        public PopgunObstacle[] GetSpaceObstacles()
+        {
+            if (_handle == IntPtr.Zero)
+            {
+                return Array.Empty<PopgunObstacle>();
+            }
+
+            uint total = NativeBindings.popgun_space_obstacles(_handle, null, 0);
+            if (total == 0 || total == uint.MaxValue)
             {
                 return Array.Empty<PopgunObstacle>();
             }
 
             var obstacles = new PopgunObstacle[total];
-            uint written = NativeBindings.popgun_space_obstacles(obstacles, total);
+            uint written = NativeBindings.popgun_space_obstacles(_handle, obstacles, total);
+            if (written == uint.MaxValue)
+            {
+                return Array.Empty<PopgunObstacle>();
+            }
+
             if (written < total)
             {
                 Array.Resize(ref obstacles, (int)written);
             }
 
             return obstacles;
+        }
+
+        public byte TryGetCarrierPose(byte team, float[] outOriginXyz, out float outYawRad)
+        {
+            outYawRad = 0f;
+            if (_handle == IntPtr.Zero)
+            {
+                return NativeBindings.SpaceNoMap;
+            }
+
+            return NativeBindings.popgun_space_carrier_pose(_handle, team, outOriginXyz, out outYawRad);
+        }
+
+        public byte IsInResupplyZone(byte team, float x, float y, float z)
+        {
+            if (_handle == IntPtr.Zero)
+            {
+                return NativeBindings.SpaceNoMap;
+            }
+
+            return NativeBindings.popgun_space_is_in_resupply_zone(_handle, team, x, y, z);
+        }
+
+        public byte TryGetArenaRadius(out float outM)
+        {
+            outM = 0f;
+            if (_handle == IntPtr.Zero)
+            {
+                return NativeBindings.SpaceNoMap;
+            }
+
+            return NativeBindings.popgun_space_arena_radius(_handle, out outM);
         }
 
         private void RefreshSnapshots()

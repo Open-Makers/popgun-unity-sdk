@@ -15,6 +15,7 @@ workspace = true
 [dependencies]
 protocol = { path = "../protocol" }
 sim = { path = "../sim" }
+toml.workspace = true
 rules-fps = { path = "../rules-fps", optional = true }
 rules-moba = { path = "../rules-moba", optional = true }
 rules-space = { path = "../rules-space", optional = true }
