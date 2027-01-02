@@ -95,6 +95,18 @@ pub struct WreckPreset {
     pub cannons: Vec<[i32; 3]>,
 }
 
+/// Maximum number of decorative anchored ships allowed in a sandbox map preset.
+pub const MAX_ANCHORED_SHIPS: usize = 8;
+
+/// Decorative anchored pirate ship placement in the lagoon (client-rendered visual prop).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnchoredShipSpec {
+    pub x: f32,
+    pub z: f32,
+    pub yaw: f32,
+}
+
 /// Deterministic NPC / fauna spawn specification.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -132,6 +144,8 @@ struct RawSandboxMap {
     stream: StreamPreset,
     wreck: Option<WreckPreset>,
     flotsam_spots: Vec<[i32; 3]>,
+    #[serde(default)]
+    anchored_ships: Vec<AnchoredShipSpec>,
     npcs: Vec<NpcSpawnSpec>,
 }
 
@@ -145,6 +159,7 @@ pub struct SandboxMap {
     pub stream: StreamPreset,
     pub wreck: Option<WreckPreset>,
     pub flotsam_spots: Vec<[i32; 3]>,
+    pub anchored_ships: Vec<AnchoredShipSpec>,
     pub npcs: Vec<NpcSpawnSpec>,
     stream_segments: Vec<StreamSegment>,
     stream_bbox: Option<(i32, i32, i32, i32)>,
@@ -221,6 +236,7 @@ impl SandboxMap {
             stream: raw.stream,
             wreck: raw.wreck,
             flotsam_spots: raw.flotsam_spots,
+            anchored_ships: raw.anchored_ships,
             npcs: raw.npcs,
             stream_segments,
             stream_bbox,
@@ -332,6 +348,20 @@ impl SandboxMap {
         for (i, p) in self.flotsam_spots.iter().enumerate() {
             if p[1] < 0 || p[1] >= CHUNK_HEIGHT as i32 {
                 return Err(format!("flotsam_spots[{i}]: y out of bounds"));
+            }
+        }
+
+        if self.anchored_ships.len() > MAX_ANCHORED_SHIPS {
+            return Err(format!(
+                "anchored_ships: at most {MAX_ANCHORED_SHIPS} entries (got {})",
+                self.anchored_ships.len()
+            ));
+        }
+        for (i, ship) in self.anchored_ships.iter().enumerate() {
+            if !ship.x.is_finite() || !ship.z.is_finite() || !ship.yaw.is_finite() {
+                return Err(format!(
+                    "anchored_ships[{i}]: x, z, and yaw must be finite"
+                ));
             }
         }
 
@@ -643,6 +673,34 @@ mod tests {
             SandboxMap::from_toml(&dup_slot)
                 .unwrap_err()
                 .contains("duplicate slot")
+        );
+    }
+
+    #[test]
+    fn anchored_ships_validate_and_do_not_change_content_hash() {
+        let map = SandboxMap::test_fixture();
+        assert_eq!(map.anchored_ships.len(), 3);
+
+        let src = include_str!("../../../maps/new-nassau.toml");
+        let without_ships = src
+            .split("# Decorative anchored ships")
+            .next()
+            .unwrap()
+            .to_owned();
+        let tail = src.split("# Deterministic island fauna").nth(1).unwrap();
+        let reconstructed = format!("{without_ships}# Deterministic island fauna{tail}");
+        let no_ships_map = SandboxMap::from_toml(&reconstructed).unwrap();
+        assert!(no_ships_map.anchored_ships.is_empty());
+        assert_eq!(map.content_hash(), no_ships_map.content_hash());
+
+        let too_many = format!(
+            "{reconstructed}\n{}",
+            "[[anchored_ships]]\nx = 1.0\nz = 2.0\nyaw = 0.0\n".repeat(MAX_ANCHORED_SHIPS + 1)
+        );
+        assert!(
+            SandboxMap::from_toml(&too_many)
+                .unwrap_err()
+                .contains("anchored_ships")
         );
     }
 }

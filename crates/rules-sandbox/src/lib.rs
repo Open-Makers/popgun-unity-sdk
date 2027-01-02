@@ -348,7 +348,16 @@ impl SandboxConfig {
             ));
         }
         check_positive("max_hp", self.max_hp)?;
+        if self.max_hp > 255.0 {
+            return Err(format!("max_hp must be <= 255.0 (got {})", self.max_hp));
+        }
         check_positive("max_stamina", self.max_stamina)?;
+        if self.max_stamina > 255.0 {
+            return Err(format!(
+                "max_stamina must be <= 255.0 (got {})",
+                self.max_stamina
+            ));
+        }
 
         if self.recipes.len() > 256 {
             return Err(format!(

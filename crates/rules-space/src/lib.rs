@@ -334,6 +334,10 @@ pub struct SpaceConfig {
     /// Data-driven map loaded from `maps/*.toml` (required before `validate()` / `init()`).
     #[serde(skip)]
     pub map: Option<Arc<SpaceMap>>,
+    /// Per-boot tie-break seed for balanced human team assignment (`0` keeps deterministic
+    /// Aurora-first fixtures; set at runtime by `popgun-space`).
+    #[serde(skip)]
+    pub team_tiebreak_seed: u64,
 }
 
 /// Upper bound on lag-compensation rewind window in milliseconds (matches `rules-fps`).
@@ -587,6 +591,8 @@ pub struct SpaceState {
     /// Per-player last-sent `(missile_ammo, torpedo_ammo)` for `drain_client_payloads`;
     /// never read in `step` (transport-side diff state, excluded from sim determinism).
     last_sent_ammo: BTreeMap<PlayerId, (u8, u8)>,
+    /// Monotonic counter of balanced human join tie-breaks for seeded team selection.
+    human_tiebreak_seq: u64,
     assault: assault::Assault,
     pub(crate) map: Option<Arc<SpaceMap>>,
     cfg: SpaceConfig,
@@ -618,6 +624,26 @@ fn axis(v: i8) -> f32 {
 
 fn allied(a: u8, b: u8) -> bool {
     a != 0 && a == b
+}
+
+/// Deterministic 50/50 Aurora/Bastion tie-break for balanced human joins.
+///
+/// `seed == 0` preserves the Aurora-first behavior expected by deterministic test fixtures.
+fn pick_balanced_human_team(seed: u64, seq: u64, player: PlayerId) -> u8 {
+    if seed == 0 {
+        return TEAM_AURORA;
+    }
+    let mut z = seed
+        .wrapping_add(seq.wrapping_mul(0x9e37_79b9_7f4a_7c15))
+        .wrapping_add(u64::from(player.0).wrapping_mul(0xbf58_476d_1ce4_e5b9));
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    if (z & 1) == 0 {
+        TEAM_AURORA
+    } else {
+        TEAM_BASTION
+    }
 }
 
 /// Closest point distance squared from point `p` to swept segment `[a, b]` (CCD test).
@@ -1097,6 +1123,7 @@ impl GameRules for SpaceRules {
             carriers_spawns: BTreeMap::new(),
             carriers_pads: BTreeMap::new(),
             last_sent_ammo: BTreeMap::new(),
+            human_tiebreak_seq: 0,
             assault: assault::Assault::new(&cfg.assault),
             map: cfg.map.clone(),
             cfg: cfg.clone(),
@@ -1162,10 +1189,22 @@ impl GameRules for SpaceRules {
                 .filter(|(id, s)| **id != p && s.npc.is_none() && s.kind <= KIND_BOMBER)
         };
         let on_team = |t: u8| others().filter(|(_, s)| s.team == t).count();
-        let team = if on_team(TEAM_BASTION) < on_team(TEAM_AURORA) {
+        let aurora = on_team(TEAM_AURORA);
+        let bastion = on_team(TEAM_BASTION);
+        let team = if bastion < aurora {
             TEAM_BASTION
-        } else {
+        } else if aurora < bastion || is_bot {
             TEAM_AURORA
+        } else if let Some(existing) = st
+            .ships
+            .get(&p)
+            .filter(|s| matches!(s.team, TEAM_AURORA | TEAM_BASTION))
+        {
+            existing.team
+        } else {
+            let seq = st.human_tiebreak_seq;
+            st.human_tiebreak_seq = seq.wrapping_add(1);
+            pick_balanced_human_team(st.cfg.team_tiebreak_seed, seq, p)
         };
         let mut kind = KIND_FIGHTER;
         if is_bot {
@@ -3055,6 +3094,113 @@ mod tests {
         for p in [1, 4] {
             assert_eq!(sim.state.ship_of(PlayerId(p)).unwrap().kind, KIND_FIGHTER);
         }
+    }
+
+    fn seeded_carriers_sim(team_tiebreak_seed: u64) -> Sim<SpaceRules> {
+        let mut cfg = SpaceConfig::test_fixture();
+        cfg.team_tiebreak_seed = team_tiebreak_seed;
+        Sim::<SpaceRules>::new(&MapData::default(), cfg, 5, 30)
+    }
+
+    #[test]
+    fn seeded_balanced_human_joins_assign_both_teams_deterministically_with_proper_spawns() {
+        let map = SpaceMap::test_fixture();
+        let mut aurora_boots = 0usize;
+        let mut bastion_boots = 0usize;
+        for seed in 1u64..=64 {
+            let mut sim_a = seeded_carriers_sim(seed);
+            let pos_a = join_named(&mut sim_a, ALICE, "Pilot");
+            let ship_a = sim_a.state.ship_of(ALICE).unwrap();
+            let team = ship_a.team;
+            assert!(matches!(team, TEAM_AURORA | TEAM_BASTION));
+            assert_eq!(pos_a, map.landed_pad(team, ALICE.0));
+            assert_eq!(ship_a.dock.phase, DockPhase::Landed);
+            assert_eq!(ship_a.aim_dir, Vec3::from(map.launch_direction(team)));
+
+            // Identical seed + join sequence reproduces identical team and spawn.
+            let mut sim_b = seeded_carriers_sim(seed);
+            let pos_b = join_named(&mut sim_b, ALICE, "Pilot");
+            assert_eq!(team_of(&sim_b, ALICE.0), team);
+            assert_eq!(pos_b, pos_a);
+
+            if team == TEAM_AURORA {
+                aurora_boots += 1;
+            } else {
+                bastion_boots += 1;
+            }
+        }
+        assert!(aurora_boots > 0, "expected Aurora starts across seeds");
+        assert!(bastion_boots > 0, "expected Bastion starts across seeds");
+
+        // Within one boot, repeated balanced joins of the same PlayerId vary via join sequence.
+        let mut seq_sim = seeded_carriers_sim(0x5eed_cafe_1234_5678);
+        let mut seq_teams = BTreeSet::new();
+        for _ in 0..32 {
+            join_named(&mut seq_sim, ALICE, "Pilot");
+            seq_teams.insert(team_of(&seq_sim, ALICE.0));
+            seq_sim.leave(ALICE);
+        }
+        assert_eq!(seq_teams, BTreeSet::from([TEAM_AURORA, TEAM_BASTION]));
+    }
+
+    #[test]
+    fn seeded_human_joins_preserve_uneven_balancing_bot_placement_and_reconnect() {
+        let map = SpaceMap::test_fixture();
+        let bastion_seed = (1u64..=64)
+            .find(|&s| {
+                let mut sim = seeded_carriers_sim(s);
+                join_named(&mut sim, ALICE, "Alice");
+                team_of(&sim, ALICE.0) == TEAM_BASTION
+            })
+            .expect("some seed in 1..=64 starts first human on Bastion");
+
+        let mut sim = seeded_carriers_sim(bastion_seed);
+        let alice_pos = join_named(&mut sim, ALICE, "Alice");
+        assert_eq!(team_of(&sim, ALICE.0), TEAM_BASTION);
+        assert_eq!(alice_pos, map.landed_pad(TEAM_BASTION, ALICE.0));
+
+        // Uneven (0 Aurora vs 1 Bastion): next human must balance onto Aurora.
+        let bob_pos = join_named(&mut sim, BOB, "Bob");
+        assert_eq!(team_of(&sim, BOB.0), TEAM_AURORA);
+        assert_eq!(bob_pos, map.landed_pad(TEAM_AURORA, BOB.0));
+
+        // Balanced (1 vs 1): bot placement stays Aurora-first and undocked.
+        let bot_id = PlayerId(3);
+        let bot_pos = join_named(&mut sim, bot_id, "BOT-01-1");
+        assert_eq!(team_of(&sim, bot_id.0), TEAM_AURORA);
+        assert_eq!(
+            bot_pos,
+            Vec3::from(map.carrier_spawn(TEAM_AURORA, bot_id.0 as usize))
+        );
+        assert_eq!(
+            sim.state.ship_of(bot_id).unwrap().dock.phase,
+            DockPhase::None
+        );
+
+        // Uneven (2 Aurora vs 1 Bastion): next human balances onto Bastion.
+        let carol = PlayerId(4);
+        let carol_pos = join_named(&mut sim, carol, "Carol");
+        assert_eq!(team_of(&sim, carol.0), TEAM_BASTION);
+        assert_eq!(carol_pos, map.landed_pad(TEAM_BASTION, carol.0));
+
+        // Reconnect preserves team, pad position, and landed state.
+        sim.reconnect(ALICE);
+        let alice_ship = sim.state.ship_of(ALICE).unwrap();
+        assert_eq!(alice_ship.team, TEAM_BASTION);
+        assert_eq!(alice_ship.dock.phase, DockPhase::Landed);
+        assert_eq!(
+            sim.world.get(alice_ship.entity).unwrap().position,
+            alice_pos
+        );
+
+        // Idempotent rejoin of an existing human on balanced teams preserves their team.
+        sim.leave(bot_id);
+        sim.leave(carol);
+        // Now only Alice (Bastion) and Bob (Aurora) remain; excluding Alice leaves 1 Aurora vs 0 Bastion,
+        // so leave Bob too -> 0 vs 0 (balanced) while Alice is already on Bastion.
+        sim.leave(BOB);
+        join_named(&mut sim, ALICE, "Alice");
+        assert_eq!(team_of(&sim, ALICE.0), TEAM_BASTION);
     }
 
     fn open_space() -> Vec3 {
