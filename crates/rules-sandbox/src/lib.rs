@@ -437,7 +437,7 @@ impl SandboxConfig {
     }
 }
 
-fn builtin_recipes() -> Vec<RecipeSpec> {
+pub fn builtin_recipes() -> Vec<RecipeSpec> {
     vec![
         RecipeSpec {
             id: 0,

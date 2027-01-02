@@ -88,14 +88,6 @@ impl WeaponKind {
             Self::Blunderbuss => 1.5,
         }
     }
-
-    pub fn cooldown_secs(self) -> f32 {
-        match self {
-            Self::Flintlock => 1.35,
-            Self::Cutlass => 0.55,
-            Self::Blunderbuss => 1.80,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, bitcode::Encode, bitcode::Decode)]
@@ -313,6 +305,9 @@ pub struct FpsConfig {
     pub max_health: f32,
     pub start_armor: f32,
     pub armor_absorption: f32,
+    pub flintlock_cooldown: f32,
+    pub cutlass_cooldown: f32,
+    pub blunderbuss_cooldown: f32,
     pub respawn_delay_secs: f32,
     /// Maximum lag-compensation rewind window in milliseconds (e.g. 200 ms).
     pub max_rewind_ms: u32,
@@ -334,6 +329,15 @@ impl FpsConfig {
             || self.map.as_ref().map_or(0, FpsMap::content_hash),
             |g| g.content_hash,
         )
+    }
+
+    /// Returns the configured firing cooldown in seconds for `weapon`.
+    pub const fn weapon_cooldown(&self, weapon: WeaponKind) -> f32 {
+        match weapon {
+            WeaponKind::Flintlock => self.flintlock_cooldown,
+            WeaponKind::Cutlass => self.cutlass_cooldown,
+            WeaponKind::Blunderbuss => self.blunderbuss_cooldown,
+        }
     }
 
     /// Validates scalar gameplay parameters without requiring a loaded map.
@@ -375,6 +379,9 @@ impl FpsConfig {
                 self.armor_absorption
             ));
         }
+        check_positive("flintlock_cooldown", self.flintlock_cooldown)?;
+        check_positive("cutlass_cooldown", self.cutlass_cooldown)?;
+        check_positive("blunderbuss_cooldown", self.blunderbuss_cooldown)?;
         check_non_negative("respawn_delay_secs", self.respawn_delay_secs)?;
         if self.max_rewind_ms > 5_000 {
             return Err(format!(
@@ -709,7 +716,7 @@ impl GameRules for FpsRules {
             }
 
             if input.buttons & BTN_FIRE != 0 && ps.fire_cooldown <= 0.0 {
-                ps.fire_cooldown = ps.weapon.cooldown_secs();
+                ps.fire_cooldown = cfg.weapon_cooldown(ps.weapon);
                 ps.shot_seq = ps.shot_seq.wrapping_add(1);
                 let eye = ent.position + Vec3::new(0.0, active_eye_height(ps.crouched, cfg), 0.0);
                 let target_tick = input.client_tick.map_or(tick, |t| t.min(tick));
@@ -2633,5 +2640,57 @@ team = 0
                 });
             }
         }
+    }
+
+    #[test]
+    fn configured_weapon_cooldowns_govern_firing_cadence() {
+        let mut cfg = FpsConfig::test_fixture();
+        cfg.flintlock_cooldown = 0.24;
+        cfg.cutlass_cooldown = 0.15;
+        cfg.blunderbuss_cooldown = 0.50;
+        cfg.validate().expect("custom cooldowns validate");
+
+        let serialized = toml::Value::try_from(&cfg).expect("serialize FpsConfig");
+        assert!(
+            (serialized
+                .get("flintlock_cooldown")
+                .and_then(|v| v.as_float())
+                .unwrap_or_default()
+                - 0.24)
+                .abs()
+                < 1e-6
+        );
+
+        let mut sim = Sim::<FpsRules>::new(&MapData::default(), cfg, 1, 20);
+        let p = PlayerId(1);
+        sim.join(p, &JoinData::default());
+        let ent = sim.state.players[&p];
+
+        let mut inputs = BTreeMap::new();
+        inputs.insert(
+            p,
+            FpsInput {
+                buttons: BTN_FIRE,
+                weapon: 1,
+                ..Default::default()
+            },
+        );
+
+        sim.tick(inputs.clone());
+        assert_eq!(sim.state.stats[&ent].shot_seq, 1);
+
+        // At 20 Hz (dt = 0.05 s), 0.25 s cooldown blocks the next 4 ticks and allows the 5th.
+        for t in 0..4 {
+            sim.tick(inputs.clone());
+            assert_eq!(
+                sim.state.stats[&ent].shot_seq, 1,
+                "should still be on cooldown at tick {t}"
+            );
+        }
+        sim.tick(inputs);
+        assert_eq!(
+            sim.state.stats[&ent].shot_seq, 2,
+            "should fire again once custom cooldown elapses"
+        );
     }
 }

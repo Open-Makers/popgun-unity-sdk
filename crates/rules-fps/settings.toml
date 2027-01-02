@@ -69,6 +69,36 @@ description = "Fraction of incoming damage absorbed by armor (0 = none, 1 = full
 group = "Combat"
 level = "advanced"
 
+[[setting]]
+path = "flintlock_cooldown"
+default = 1.35
+min = 0.05
+max = 10.0
+label = "Flintlock cooldown"
+description = "Minimum seconds between Flintlock pistol shots"
+group = "Combat"
+level = "advanced"
+
+[[setting]]
+path = "cutlass_cooldown"
+default = 0.55
+min = 0.05
+max = 10.0
+label = "Cutlass cooldown"
+description = "Minimum seconds between Cutlass melee swings"
+group = "Combat"
+level = "advanced"
+
+[[setting]]
+path = "blunderbuss_cooldown"
+default = 1.8
+min = 0.05
+max = 10.0
+label = "Blunderbuss cooldown"
+description = "Minimum seconds between Blunderbuss blasts"
+group = "Combat"
+level = "advanced"
+
 # Movement
 
 [[setting]]
