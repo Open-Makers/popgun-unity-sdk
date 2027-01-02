@@ -1,23 +1,76 @@
 use crate::abi::{POPGUN_MOBA_CMD_BUY_ITEM, POPGUN_MOBA_CMD_CAST_ABILITY, POPGUN_MOBA_CMD_MOVE_TO};
 use crate::genre::DecodedEntity;
-use crate::session::Session;
+use crate::session::{Session, lookup_config_f64};
 
 const DECISION_INTERVAL_SECS: f32 = 0.25;
 const SHOP_PROXIMITY_M: f32 = 12.0;
 const RETREAT_HP_RATIO: f32 = 0.28;
 const RETREAT_RESUME_HP_RATIO: f32 = 0.75;
-const FOUNTAIN_ARRIVE_M: f32 = 6.0;
 const MAX_FOUNTAIN_WAIT_SECS: f32 = 5.0;
 const RETREAT_COOLDOWN_SECS: f32 = 15.0;
-const COMBAT_RANGE_M: f32 = 14.0;
-const ATTACK_RANGE_M: f32 = 4.0;
 const WAYPOINT_REACH_M: f32 = 8.0;
-const MANA_COST_Q: f32 = 45.0;
-const MANA_COST_W: f32 = 80.0;
-const MANA_COST_E: f32 = 60.0;
-const MANA_COST_R: f32 = 120.0;
 
-const BUILD_ORDER: [(u16, u32); 4] = [(1, 350), (2, 300), (3, 400), (4, 450)];
+struct MobaBotRules {
+    hero_base_hp: f32,
+    fountain_arrive_m: f32,
+    combat_range_m: f32,
+    attack_hold_m: f32,
+    q_mana: f32,
+    w_mana: f32,
+    e_mana: f32,
+    r_mana: f32,
+    q_cast_range: f32,
+    w_cast_range: f32,
+    r_cast_range: f32,
+    build_order: [(u16, u32); 4],
+}
+
+impl MobaBotRules {
+    fn from_config(table: &toml::Table) -> Option<Self> {
+        let pos = |k: &str| -> Option<f32> {
+            let v = lookup_config_f64(table, k).ok()? as f32;
+            (v.is_finite() && v > 0.0).then_some(v)
+        };
+        let non_neg = |k: &str| -> Option<f32> {
+            let v = lookup_config_f64(table, k).ok()? as f32;
+            (v.is_finite() && v >= 0.0).then_some(v)
+        };
+        let cost = |k: &str| -> Option<u32> {
+            let v = lookup_config_f64(table, k).ok()?;
+            (v.is_finite() && v >= 1.0 && v <= u32::MAX as f64).then_some(v.round() as u32)
+        };
+
+        let hero_base_hp = pos("hero_base_hp")?;
+        let hero_attack_range = pos("hero_attack_range")?;
+        let fountain_heal_radius = pos("fountain_heal_radius")?;
+        let q_range = pos("abilities.q.range")?;
+        let w_range = pos("abilities.w.range")?;
+        let r_range = pos("abilities.r.range")?;
+        let q_mana = non_neg("abilities.q.mana_cost")?;
+        let w_mana = non_neg("abilities.w.mana_cost")?;
+        let e_mana = non_neg("abilities.e.mana_cost")?;
+        let r_mana = non_neg("abilities.r.mana_cost")?;
+        let item_1 = cost("items.item_1.cost")?;
+        let item_2 = cost("items.item_2.cost")?;
+        let item_3 = cost("items.item_3.cost")?;
+        let item_4 = cost("items.item_4.cost")?;
+
+        Some(Self {
+            hero_base_hp,
+            fountain_arrive_m: (fountain_heal_radius - 1.5).max(0.5),
+            combat_range_m: hero_attack_range.max(q_range).max(w_range),
+            attack_hold_m: (hero_attack_range - 1.5).max(1.0),
+            q_mana,
+            w_mana,
+            e_mana,
+            r_mana,
+            q_cast_range: (q_range - 0.5).max(0.5),
+            w_cast_range: (w_range - 0.5).max(0.5),
+            r_cast_range: (r_range - 0.5).max(0.5),
+            build_order: [(1, item_1), (2, item_2), (3, item_3), (4, item_4)],
+        })
+    }
+}
 
 pub(crate) struct MobaBotAi {
     lane: u8,
@@ -30,6 +83,7 @@ pub(crate) struct MobaBotAi {
     retreating: bool,
     fountain_wait_secs: f32,
     retreat_cooldown_secs: f32,
+    logged_missing_config: bool,
 }
 
 impl MobaBotAi {
@@ -45,6 +99,7 @@ impl MobaBotAi {
             retreating: false,
             fountain_wait_secs: 0.0,
             retreat_cooldown_secs: 0.0,
+            logged_missing_config: false,
         }
     }
 
@@ -100,6 +155,18 @@ impl MobaBotAi {
         if owner == 0 {
             return;
         }
+        let Some(rules) = session
+            .game_config
+            .as_ref()
+            .and_then(MobaBotRules::from_config)
+        else {
+            if !self.logged_missing_config {
+                self.logged_missing_config = true;
+                eprintln!("[popgun-sdk] bot_moba waiting for server GameConfig");
+            }
+            return;
+        };
+        self.logged_missing_config = false;
         let Some(hero) = entities
             .iter()
             .find(|e| e.owner == owner && (e.character & 0x03) == 0)
@@ -149,7 +216,7 @@ impl MobaBotAi {
 
         let dist_to_fountain = hypot2(hero.x - fountain.x, hero.z - fountain.y);
         // Fallback if a surviving hero was teleported back to base before the new match_epoch HUD arrived.
-        if moved.is_finite() && moved > 25.0 && dist_to_fountain <= FOUNTAIN_ARRIVE_M {
+        if moved.is_finite() && moved > 25.0 && dist_to_fountain <= rules.fountain_arrive_m {
             self.reached_lane_corner = false;
             self.active_move_dm = None;
         }
@@ -157,7 +224,7 @@ impl MobaBotAi {
             && let Some(h) = hud
             && h.items.contains(&0)
         {
-            for (item_id, cost) in BUILD_ORDER {
+            for (item_id, cost) in rules.build_order {
                 if !h.items.contains(&item_id) && h.gold >= cost {
                     session.queue_moba_command(POPGUN_MOBA_CMD_BUY_ITEM, i32::from(item_id), 0, 0);
                     return;
@@ -165,7 +232,7 @@ impl MobaBotAi {
             }
         }
 
-        let max_hp = hud.map_or(600.0_f32, |h| h.max_hp.max(1.0));
+        let max_hp = hud.map_or(rules.hero_base_hp, |h| h.max_hp.max(1.0));
         let hp_ratio = hero.hp / max_hp;
         if !self.retreating && hp_ratio < RETREAT_HP_RATIO && self.retreat_cooldown_secs <= 0.0 {
             self.retreating = true;
@@ -173,7 +240,7 @@ impl MobaBotAi {
             self.reached_lane_corner = false;
         }
         if self.retreating {
-            if dist_to_fountain <= FOUNTAIN_ARRIVE_M {
+            if dist_to_fountain <= rules.fountain_arrive_m {
                 self.fountain_wait_secs += DECISION_INTERVAL_SECS;
             }
             if hp_ratio >= RETREAT_RESUME_HP_RATIO
@@ -189,8 +256,8 @@ impl MobaBotAi {
                 let fx = meters_to_dm(fountain.x);
                 let fz = meters_to_dm(fountain.y);
                 if difficulty >= 1
-                    && dist_to_fountain > FOUNTAIN_ARRIVE_M
-                    && hero.shield >= MANA_COST_E
+                    && dist_to_fountain > rules.fountain_arrive_m
+                    && hero.shield >= rules.e_mana
                     && hud.is_some_and(|h| h.cooldown_remaining[2] <= 0.05)
                 {
                     self.active_move_dm = None;
@@ -210,7 +277,7 @@ impl MobaBotAi {
                 continue;
             }
             let dist = hypot2(e.x - hero.x, e.z - hero.z);
-            if dist > COMBAT_RANGE_M {
+            if dist > rules.combat_range_m {
                 continue;
             }
             let is_hero = (e.character & 0x03) == 0;
@@ -233,26 +300,32 @@ impl MobaBotAi {
             if let Some(h) = hud {
                 if difficulty >= 1
                     && target_is_hero
-                    && hero.shield >= MANA_COST_R
+                    && hero.shield >= rules.r_mana
                     && h.cooldown_remaining[3] <= 0.05
-                    && dist <= COMBAT_RANGE_M
+                    && dist <= rules.r_cast_range
                 {
                     self.hold_position(session, hero);
                     session.queue_moba_command(POPGUN_MOBA_CMD_CAST_ABILITY, 3, tx, tz);
                     return;
                 }
-                if hero.shield >= MANA_COST_Q && h.cooldown_remaining[0] <= 0.05 && dist <= 13.5 {
+                if hero.shield >= rules.q_mana
+                    && h.cooldown_remaining[0] <= 0.05
+                    && dist <= rules.q_cast_range
+                {
                     self.hold_position(session, hero);
                     session.queue_moba_command(POPGUN_MOBA_CMD_CAST_ABILITY, 0, tx, tz);
                     return;
                 }
-                if hero.shield >= MANA_COST_W && h.cooldown_remaining[1] <= 0.05 && dist <= 9.5 {
+                if hero.shield >= rules.w_mana
+                    && h.cooldown_remaining[1] <= 0.05
+                    && dist <= rules.w_cast_range
+                {
                     self.hold_position(session, hero);
                     session.queue_moba_command(POPGUN_MOBA_CMD_CAST_ABILITY, 1, tx, tz);
                     return;
                 }
             }
-            if dist > ATTACK_RANGE_M {
+            if dist > rules.attack_hold_m {
                 self.issue_move(session, tx, tz);
             } else {
                 self.hold_position(session, hero);
@@ -295,6 +368,15 @@ mod tests {
 
     fn test_moba_config() -> rules_moba::MobaConfig {
         rules_moba::MobaConfig::test_fixture()
+    }
+
+    fn attach_moba_config(session: &mut Session) {
+        let toml::Value::Table(table) =
+            toml::Value::try_from(test_moba_config()).expect("serialize MobaConfig")
+        else {
+            panic!("expected toml table");
+        };
+        session.game_config = Some(table);
     }
 
     fn make_hero_entity(owner: u32, team: u8, x: f32, z: f32, hp: f32, mana: f32) -> DecodedEntity {
@@ -358,6 +440,7 @@ mod tests {
         let mut session = Session::connect_pump("moba", "BOT-MID").expect("pump session");
         session.player_id = Some(p1.0);
         session.welcomed = true;
+        attach_moba_config(&mut session);
 
         let mut bot = MobaBotAi::new(1); // lane 1 = Mid (0, 0) -> (46, 46)
         let dt = 1.0 / 30.0;
@@ -403,6 +486,7 @@ mod tests {
         let mut session = Session::connect_pump("moba", "BOT-TOP").expect("pump session");
         session.player_id = Some(1);
         session.welcomed = true;
+        attach_moba_config(&mut session);
 
         let mut bot = MobaBotAi::new(0); // lane 0 = Top (-50, 50)
         // Step 1: low HP (120 / 600 = 20% < 28%) out in lane triggers retreat toward (-50, -50).
@@ -447,6 +531,7 @@ mod tests {
         let mut session = Session::connect_pump("moba", "BOT-TOP").expect("pump session");
         session.player_id = Some(1);
         session.welcomed = true;
+        attach_moba_config(&mut session);
         session.latest_moba_hud = Some(crate::abi::PopgunMobaHud {
             local_team: 1,
             max_hp: 600.0,
@@ -518,6 +603,7 @@ mod tests {
         let mut session = Session::connect_pump("moba", "BOT-MID").expect("pump session");
         session.player_id = Some(p1.0);
         session.welcomed = true;
+        attach_moba_config(&mut session);
         let mut bot = MobaBotAi::new(1);
 
         // 1. No enemy nearby -> bot orders a lane march toward (0, 0).
@@ -572,5 +658,23 @@ mod tests {
         // 3. Subsequent ticks while still in attack range do not spam redundant MoveTo commands.
         bot.step(0.25, &mut session, &in_range_entities, 1, &map);
         assert_eq!(bot.active_move_dm, None);
+    }
+
+    #[test]
+    fn bot_fails_closed_without_game_config() {
+        let map = test_moba_map();
+        let mut session = Session::connect_pump("moba", "BOT-MID").expect("pump session");
+        session.player_id = Some(1);
+        session.welcomed = true;
+
+        let mut bot = MobaBotAi::new(1);
+        let entities = [make_hero_entity(1, 1, -20.0, -20.0, 600.0, 300.0)];
+        bot.step(0.25, &mut session, &entities, 1, &map);
+        assert_eq!(bot.active_move_dm, None);
+        assert!(
+            drain_last_moba_cmd(&mut session)
+                .is_none_or(|c| c.command == rules_moba::MobaCommand::default()),
+            "bot must not issue commands before server GameConfig arrives"
+        );
     }
 }

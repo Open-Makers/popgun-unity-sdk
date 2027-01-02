@@ -4,6 +4,7 @@
 
 arena_radius = 8000.0
 anchor_lift = 3.0
+pad_height_above_floor = 4.25
 
 asteroids = [
     { center = [-980.0, 120.0, -960.0], radius = 26.0 },

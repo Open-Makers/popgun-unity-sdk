@@ -23,8 +23,6 @@ const HUMAN_CHASE_HUMAN_MIN_COS: f32 = 0.8;
 const HUMAN_CHASE_BOT_MIN_COS: f32 = 0.3;
 const HUMAN_CHASE_EASY_SPEED_CAP: f32 = 85.0;
 const HUMAN_CHASE_NORMAL_SPEED_CAP: f32 = 95.0;
-const HUMAN_COLLISION_PEEL_DIST: f32 = 55.0;
-const HUMAN_COLLISION_PEEL_SECS: f32 = 0.9;
 const LAUNCH_SPEED: f32 = 120.0;
 const AURORA_LAUNCH_MAX_SECS: f32 = 6.0;
 const BASTION_LAUNCH_SECS: f32 = 1.2;
@@ -33,6 +31,7 @@ const MAX_DOGFIGHT_ATTACKERS: usize = 2;
 const DOGFIGHT_CROWD_RADIUS: f32 = 350.0;
 const TURN_FIGHT_DIST: f32 = 180.0;
 const TURN_FIGHT_MAX_COS: f32 = 0.42;
+const TAIL_BREAK_DIST: f32 = 64.0;
 const EXTEND_SECS: f32 = 3.0;
 const TORPEDO_MIN_RANGE: f32 = 420.0;
 const STERN_APPROACH_DIST: f32 = 580.0;
@@ -483,34 +482,14 @@ impl SpaceBotAi {
             self.fire_solution_secs = 0.0;
         }
 
-        let targeting_human =
-            target.is_some_and(|t| own_player_id == Some(t.owner) && t.character <= KIND_BOMBER);
-        let suppress_human_extend = self.difficulty != BotDifficulty::Hard && targeting_human;
-
         let me_pos = [me.x, me.y, me.z];
         let outer_radius = outer_arena_radius(map);
-        let plan = self.carrier_plan(
-            me,
-            target,
-            dt,
-            profile,
-            suppress_human_extend,
-            human_chasing,
-            max_speed,
-            map,
-        );
+        let plan = self.carrier_plan(me, target, dt, profile, human_chasing, max_speed, map);
         let (tail_holding, flank_side) = if plan.is_some() {
             (false, 0.0)
         } else {
-            let tail_holding = self.update_maneuver(
-                me_pos,
-                target,
-                dt,
-                bot_tick,
-                profile,
-                suppress_human_extend,
-                outer_radius,
-            );
+            let tail_holding =
+                self.update_maneuver(me_pos, target, dt, bot_tick, profile, outer_radius);
             let flank_side =
                 self.update_flank_stagger(me, target, entities, tail_holding, dt, bot_tick);
             (tail_holding, flank_side)
@@ -833,7 +812,6 @@ impl SpaceBotAi {
         target: Option<DecodedEntity>,
         dt: f32,
         profile: DifficultyProfile,
-        suppress_human_extend: bool,
         human_chasing: bool,
         max_speed: f32,
         map: &SpaceMap,
@@ -877,12 +855,6 @@ impl SpaceBotAi {
                 if far { max_speed } else { profile.attack_speed },
                 far,
             ));
-        }
-
-        if suppress_human_extend {
-            self.extend_timer = 0.0;
-            self.turn_fight_timer = 0.0;
-            return None;
         }
 
         if self.extend_timer > 0.0 {
@@ -1553,7 +1525,6 @@ impl SpaceBotAi {
         dt: f32,
         bot_tick: u32,
         profile: DifficultyProfile,
-        suppress_human_extend: bool,
         outer_radius: f32,
     ) -> bool {
         let Some(t) = target else {
@@ -1627,7 +1598,6 @@ impl SpaceBotAi {
                 t_pos,
                 dur,
                 profile,
-                suppress_human_extend,
                 outer_radius,
             );
             return false;
@@ -1647,47 +1617,32 @@ impl SpaceBotAi {
                         (BotManeuver::Evade, 2.3)
                     }
                 }
-                BotDifficulty::Normal => {
-                    if suppress_human_extend {
-                        if seq.is_multiple_of(2) {
-                            (BotManeuver::Evade, 2.9)
-                        } else {
-                            (BotManeuver::ContinuousTurn, 2.6)
-                        }
-                    } else {
-                        match seq % 3 {
-                            0 => (BotManeuver::GetAway, 2.6 + dur_roll * 0.4),
-                            1 => (BotManeuver::Evade, 2.9),
-                            _ => (BotManeuver::ContinuousTurn, 2.6),
-                        }
-                    }
-                }
+                BotDifficulty::Normal => match seq % 3 {
+                    0 => (BotManeuver::GetAway, 2.6 + dur_roll * 0.4),
+                    1 => (BotManeuver::Evade, 2.9),
+                    _ => (BotManeuver::ContinuousTurn, 2.6),
+                },
                 BotDifficulty::Hard => match seq % 4 {
                     0 | 2 => (BotManeuver::Evade, 3.0),
                     1 => (BotManeuver::GetAway, 2.5 + dur_roll * 0.4),
                     _ => (BotManeuver::ContinuousTurn, 2.6),
                 },
             };
-            self.enter_defensive(
-                maneuver,
-                me_pos,
-                t_pos,
-                dur,
-                profile,
-                suppress_human_extend,
-                outer_radius,
-            );
+            self.enter_defensive(maneuver, me_pos, t_pos, dur, profile, outer_radius);
             if maneuver == BotManeuver::GetAway {
                 self.evade_cooldown = dur + profile.evade_cooldown;
             }
             return false;
         }
 
-        let close_merge = if suppress_human_extend {
-            dist < HUMAN_COLLISION_PEEL_DIST && dot_to_target > 0.15
+        // Long pass breaks only on head-on/abeam merges; tail chases keep the short break so
+        // GetBehind and flank setups stay reachable.
+        let pass_dist = if in_target_front > 0.0 {
+            profile.close_pass_dist
         } else {
-            dist < profile.close_pass_dist && dot_to_target > 0.15
+            profile.close_pass_dist.min(TAIL_BREAK_DIST)
         };
+        let close_merge = dist < pass_dist && dot_to_target > 0.15;
         let collision_risk = dist < 34.0 && !tail_holding;
         let tail_ram_risk = dist < 24.0 && tail_holding;
         let evade_head_on_ram =
@@ -1695,14 +1650,10 @@ impl SpaceBotAi {
         let can_break_close = !matches!(self.maneuver, BotManeuver::GetAway | BotManeuver::Evade)
             || evade_head_on_ram;
         if (close_merge || collision_risk || tail_ram_risk) && can_break_close {
-            let dur = if suppress_human_extend {
-                HUMAN_COLLISION_PEEL_SECS
-            } else {
-                match self.difficulty {
-                    BotDifficulty::Easy => 3.3 + dur_roll * 0.4,
-                    BotDifficulty::Normal => 2.8 + dur_roll * 0.4,
-                    BotDifficulty::Hard => 4.7 + dur_roll * 0.4,
-                }
+            let dur = match self.difficulty {
+                BotDifficulty::Easy => 3.3 + dur_roll * 0.4,
+                BotDifficulty::Normal => 2.8 + dur_roll * 0.4,
+                BotDifficulty::Hard => 4.7 + dur_roll * 0.4,
             };
             self.enter_defensive(
                 BotManeuver::GetAway,
@@ -1710,7 +1661,6 @@ impl SpaceBotAi {
                 t_pos,
                 dur,
                 profile,
-                suppress_human_extend,
                 outer_radius,
             );
             return false;
@@ -1720,21 +1670,17 @@ impl SpaceBotAi {
         // trackable before the bot turns back in for a counter-attack.
         if self.maneuver == BotManeuver::GetAway {
             let elapsed = self.state_duration - self.state_timer;
-            let (min_elapsed, exit_dist) = if suppress_human_extend {
-                (0.45, 95.0)
-            } else {
-                match self.difficulty {
-                    BotDifficulty::Easy => (2.8, 280.0),
-                    BotDifficulty::Normal => (2.5, 295.0),
-                    BotDifficulty::Hard => (3.3, 330.0),
-                }
+            let (min_elapsed, exit_dist) = match self.difficulty {
+                BotDifficulty::Easy => (2.8, 280.0),
+                BotDifficulty::Normal => (2.5, 295.0),
+                BotDifficulty::Hard => (3.3, 330.0),
             };
             if elapsed >= min_elapsed && dist > exit_dist {
                 self.state_timer = 0.0;
             }
         }
 
-        if suppress_human_extend || dot_to_target > 0.65 {
+        if dot_to_target > 0.65 {
             self.stalemate_timer = 0.0;
         } else if in_defensive || tail_holding || self.flank_timer > 0.0 {
             // Do not accumulate stalemate while executing a committed break, flank setup, or tail hold.
@@ -1742,8 +1688,7 @@ impl SpaceBotAi {
             self.stalemate_timer += dt;
         }
 
-        if !suppress_human_extend && self.stalemate_timer >= profile.stalemate_secs && !in_defensive
-        {
+        if self.stalemate_timer >= profile.stalemate_secs && !in_defensive {
             let dur = match self.difficulty {
                 BotDifficulty::Easy => 2.6,
                 BotDifficulty::Normal => 2.5,
@@ -1755,7 +1700,6 @@ impl SpaceBotAi {
                 t_pos,
                 dur,
                 profile,
-                suppress_human_extend,
                 outer_radius,
             );
             return false;
@@ -1877,7 +1821,6 @@ impl SpaceBotAi {
         target_pos: [f32; 3],
         duration: f32,
         profile: DifficultyProfile,
-        turning_fight: bool,
         outer_radius: f32,
     ) {
         self.maneuver_seq = self.maneuver_seq.wrapping_add(1);
@@ -1919,18 +1862,7 @@ impl SpaceBotAi {
                 let pick = hash_u32(seq ^ 0x9e37_79b9) % 3;
                 let is_feint = (self.difficulty == BotDifficulty::Normal && pick == 0)
                     || (self.difficulty == BotDifficulty::Hard && pick != 2);
-                if turning_fight {
-                    // Turning fight against the human: break laterally instead of running away.
-                    if is_feint {
-                        ((0.25, 0.90, 0.24), Some((0.30, -0.85, -0.22)))
-                    } else if (self.difficulty == BotDifficulty::Easy && pick != 0)
-                        || (self.difficulty == BotDifficulty::Normal && pick == 1)
-                    {
-                        ((0.30, 0.88, 0.30), None)
-                    } else {
-                        ((0.35, 0.85, 0.20), None)
-                    }
-                } else if is_feint {
+                if is_feint {
                     ((0.68, sw, 0.24), Some((0.76, -sw * 0.85, -0.22)))
                 } else if (self.difficulty == BotDifficulty::Easy && pick != 0)
                     || (self.difficulty == BotDifficulty::Normal && pick == 1)
@@ -1941,13 +1873,7 @@ impl SpaceBotAi {
                     ((0.84, sw * 0.65, 0.20), None)
                 }
             }
-            _ => {
-                if turning_fight {
-                    ((0.25, 0.92, 0.28), None)
-                } else {
-                    ((0.68, 0.58, 0.28), None)
-                }
-            }
+            _ => ((0.68, 0.58, 0.28), None),
         };
 
         self.break_dir = make_dir(weights);

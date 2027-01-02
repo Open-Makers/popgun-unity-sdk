@@ -296,6 +296,7 @@ pub struct SandboxConfig {
     pub max_support_distance: u8,
     pub max_hp: f32,
     pub max_stamina: f32,
+    pub player_height: f32,
     #[serde(skip, default = "builtin_recipes")]
     pub recipes: Vec<RecipeSpec>,
     /// Loaded island generator preset; populated by the server boot path from `--map <path>`.
@@ -396,6 +397,12 @@ impl SandboxConfig {
             return Err(format!(
                 "max_stamina must be <= 255.0 (got {})",
                 self.max_stamina
+            ));
+        }
+        if !(self.player_height.is_finite() && (0.5..=2.0).contains(&self.player_height)) {
+            return Err(format!(
+                "player_height must be in [0.5, 2.0] (got {})",
+                self.player_height
             ));
         }
 
@@ -744,6 +751,7 @@ pub struct SandboxState {
     max_chunks_per_tick: usize,
     max_hp: f32,
     max_stamina: f32,
+    player_height: f32,
     pending_payloads: BTreeMap<PlayerId, Vec<Vec<u8>>>,
 }
 
@@ -1175,6 +1183,7 @@ impl GameRules for SandboxRules {
             max_chunks_per_tick: max_chunks,
             max_hp: cfg.max_hp.max(1.0),
             max_stamina: cfg.max_stamina.max(1.0),
+            player_height: cfg.player_height,
             pending_payloads: BTreeMap::new(),
         }
     }
@@ -1259,7 +1268,7 @@ impl GameRules for SandboxRules {
                 st.chunks.ensure_radius(center, 1);
                 let foot_y = pos.y.floor() as i32;
                 if !(0..CHUNK_HEIGHT as i32 - 1).contains(&foot_y)
-                    || is_body_blocked(&st.chunks, pos.x, pos.y, pos.z)
+                    || is_body_blocked(&st.chunks, pos.x, pos.y, pos.z, st.player_height)
                 {
                     pos.y = st
                         .chunks
@@ -1780,7 +1789,14 @@ fn mix64(mut v: u64) -> u64 {
 }
 
 /// Dry, non-stream ground a goat may stand on (lowland or slope).
-fn goat_can_stand(chunks: &ChunkWorld, map: &SandboxMap, seed: u64, x: f32, z: f32) -> bool {
+fn goat_can_stand(
+    chunks: &ChunkWorld,
+    map: &SandboxMap,
+    seed: u64,
+    x: f32,
+    z: f32,
+    body_height: f32,
+) -> bool {
     let (wx, wz) = (x.floor() as i32, z.floor() as i32);
     let (_, biome) = island_column_info(wx, wz, seed, map);
     if biome == IslandBiome::Stream || map.stream_flow_dir(wx, wz).is_some() {
@@ -1789,10 +1805,11 @@ fn goat_can_stand(chunks: &ChunkWorld, map: &SandboxMap, seed: u64, x: f32, z: f
     let y = npc_target_y(chunks, map, seed, ENTITY_GOAT, x, z);
     y >= (SEA_LEVEL + 2) as f32
         && chunks.get_block(wx, y.floor() as i32, wz) != BlockId::WATER
-        && !is_body_blocked(chunks, x, y, z)
+        && !is_body_blocked(chunks, x, y, z, body_height)
 }
 
 /// Deterministic wander target: a fresh dry spot within the patrol radius every `GOAT_WANDER_TICKS`.
+#[allow(clippy::too_many_arguments)]
 fn goat_waypoint(
     chunks: &ChunkWorld,
     map: &SandboxMap,
@@ -1801,6 +1818,7 @@ fn goat_waypoint(
     phase: u16,
     home: Vec3,
     radius: f32,
+    body_height: f32,
 ) -> Vec3 {
     let epoch = u64::from(u32::from(phase) / GOAT_WANDER_TICKS);
     for attempt in 0..6u64 {
@@ -1808,7 +1826,7 @@ fn goat_waypoint(
         let angle = (h & 0xFFFF) as f32 / 65536.0 * std::f32::consts::TAU;
         let dist = radius * (0.3 + 0.7 * ((h >> 16) & 0xFFFF) as f32 / 65536.0);
         let (x, z) = (home.x + angle.cos() * dist, home.z + angle.sin() * dist);
-        if goat_can_stand(chunks, map, seed, x, z) {
+        if goat_can_stand(chunks, map, seed, x, z, body_height) {
             return Vec3::new(x, home.y, z);
         }
     }
@@ -1889,6 +1907,7 @@ fn step_npcs(st: &mut SandboxState, world: &mut World, dt: f32) {
                 npc.phase,
                 npc.home,
                 npc.patrol_radius,
+                st.player_height,
             );
             // Graze in place once the waypoint is reached.
             if (wp.x - cur_pos.x).hypot(wp.z - cur_pos.z) < 0.5 {
@@ -2013,11 +2032,12 @@ fn step_npcs(st: &mut SandboxState, world: &mut World, dt: f32) {
                 }
                 ENTITY_PARROT => true,
                 ENTITY_GOAT => {
-                    goat_can_stand(&st.chunks, &map, seed, nx, nz)
+                    goat_can_stand(&st.chunks, &map, seed, nx, nz, st.player_height)
                         && (ny - cur_pos.y).abs() <= GOAT_MAX_STEP_UP
                 }
                 ENTITY_CRAB => {
-                    ny >= (SEA_LEVEL - 1) as f32 && !is_body_blocked(&st.chunks, nx, ny, nz)
+                    ny >= (SEA_LEVEL - 1) as f32
+                        && !is_body_blocked(&st.chunks, nx, ny, nz, st.player_height)
                 }
                 _ => {
                     let dry_land = ny >= (SEA_LEVEL + 1) as f32
@@ -2026,7 +2046,7 @@ fn step_npcs(st: &mut SandboxState, world: &mut World, dt: f32) {
                             ny.floor() as i32,
                             nz.floor() as i32,
                         ) != BlockId::WATER;
-                    dry_land && !is_body_blocked(&st.chunks, nx, ny, nz)
+                    dry_land && !is_body_blocked(&st.chunks, nx, ny, nz, st.player_height)
                 }
             };
             if valid_terrain && let Some(ent) = world.get_mut(npc.entity) {
@@ -2405,11 +2425,24 @@ fn step_player_status_and_movement(
     let next_x = ent.position.x + step_vel_x * dt;
     let next_z = ent.position.z + step_vel_z * dt;
 
-    if !is_body_blocked(&st.chunks, next_x, ent.position.y, ent.position.z) {
+    let player_height = st.player_height;
+    if !is_body_blocked(
+        &st.chunks,
+        next_x,
+        ent.position.y,
+        ent.position.z,
+        player_height,
+    ) {
         ent.position.x = next_x;
     } else if dir.length_squared() > 0.0 {
         if survivor.on_ground
-            && !is_body_blocked(&st.chunks, next_x, ent.position.y + 1.0, ent.position.z)
+            && !is_body_blocked(
+                &st.chunks,
+                next_x,
+                ent.position.y + 1.0,
+                ent.position.z,
+                player_height,
+            )
         {
             ent.position.x = next_x;
             ent.position.y += 1.0;
@@ -2418,7 +2451,7 @@ fn step_player_status_and_movement(
             for step_up in [1.0f32, 2.0f32, 3.0f32] {
                 let cand_y = ent.position.y.floor() + step_up;
                 if cand_y <= (SEA_LEVEL + 2) as f32
-                    && !is_body_blocked(&st.chunks, next_x, cand_y, ent.position.z)
+                    && !is_body_blocked(&st.chunks, next_x, cand_y, ent.position.z, player_height)
                 {
                     ent.position.x = next_x;
                     ent.position.y = cand_y;
@@ -2429,11 +2462,23 @@ fn step_player_status_and_movement(
             }
         }
     }
-    if !is_body_blocked(&st.chunks, ent.position.x, ent.position.y, next_z) {
+    if !is_body_blocked(
+        &st.chunks,
+        ent.position.x,
+        ent.position.y,
+        next_z,
+        player_height,
+    ) {
         ent.position.z = next_z;
     } else if dir.length_squared() > 0.0 {
         if survivor.on_ground
-            && !is_body_blocked(&st.chunks, ent.position.x, ent.position.y + 1.0, next_z)
+            && !is_body_blocked(
+                &st.chunks,
+                ent.position.x,
+                ent.position.y + 1.0,
+                next_z,
+                player_height,
+            )
         {
             ent.position.z = next_z;
             ent.position.y += 1.0;
@@ -2441,7 +2486,7 @@ fn step_player_status_and_movement(
             for step_up in [1.0f32, 2.0f32, 3.0f32] {
                 let cand_y = ent.position.y.floor() + step_up;
                 if cand_y <= (SEA_LEVEL + 2) as f32
-                    && !is_body_blocked(&st.chunks, ent.position.x, cand_y, next_z)
+                    && !is_body_blocked(&st.chunks, ent.position.x, cand_y, next_z, player_height)
                 {
                     ent.position.z = next_z;
                     ent.position.y = cand_y;
@@ -2491,7 +2536,7 @@ fn step_player_status_and_movement(
     let bx = ent.position.x.floor() as i32;
     let bz = ent.position.z.floor() as i32;
     let below_y = next_y.floor() as i32;
-    let head_y = (next_y + PLAYER_HEIGHT - 0.001).floor() as i32;
+    let head_y = (next_y + player_height - 0.001).floor() as i32;
 
     let mut fall_died = false;
     if survivor.vy <= 0.0 && st.chunks.get_block(bx, below_y, bz).is_solid() {
@@ -2510,7 +2555,7 @@ fn step_player_status_and_movement(
             }
         }
     } else if survivor.vy > 0.0 && st.chunks.get_block(bx, head_y, bz).is_solid() {
-        ent.position.y = (head_y as f32 - PLAYER_HEIGHT).max(0.0);
+        ent.position.y = (head_y as f32 - player_height).max(0.0);
         survivor.vy = 0.0;
         survivor.on_ground = false;
     } else {
@@ -2524,16 +2569,14 @@ fn step_player_status_and_movement(
     }
 }
 
-const PLAYER_HEIGHT: f32 = 1.8;
-
-fn body_y_range(y: f32) -> (i32, i32) {
-    (y.floor() as i32, (y + PLAYER_HEIGHT - 0.001).floor() as i32)
+fn body_y_range(y: f32, body_height: f32) -> (i32, i32) {
+    (y.floor() as i32, (y + body_height - 0.001).floor() as i32)
 }
 
-fn is_body_blocked(chunks: &ChunkWorld, x: f32, y: f32, z: f32) -> bool {
+fn is_body_blocked(chunks: &ChunkWorld, x: f32, y: f32, z: f32, body_height: f32) -> bool {
     let bx = x.floor() as i32;
     let bz = z.floor() as i32;
-    let (foot_y, head_y) = body_y_range(y);
+    let (foot_y, head_y) = body_y_range(y, body_height);
     (foot_y..=head_y).any(|by| chunks.get_block(bx, by, bz).is_solid())
 }
 
@@ -2633,7 +2676,7 @@ fn apply_action(
             if blk.is_solid()
                 && st.players.values().any(|s| {
                     ctx.world.get(s.entity).is_some_and(|e| {
-                        let (fy, hy) = body_y_range(e.position.y);
+                        let (fy, hy) = body_y_range(e.position.y, st.player_height);
                         e.position.x.floor() as i32 == wx
                             && e.position.z.floor() as i32 == wz
                             && (fy..=hy).contains(&wy)
@@ -3186,7 +3229,7 @@ fn apply_action(
                 let occupied = cells.iter().any(|&(cx, cy, cz)| {
                     let player_in_cell = st.players.values().any(|s| {
                         ctx.world.get(s.entity).is_some_and(|e| {
-                            let (fy, hy) = body_y_range(e.position.y);
+                            let (fy, hy) = body_y_range(e.position.y, st.player_height);
                             e.position.x.floor() as i32 == cx
                                 && e.position.z.floor() as i32 == cz
                                 && (fy..=hy).contains(&cy)
@@ -3195,7 +3238,7 @@ fn apply_action(
                     let npc_in_cell = st.npcs.values().any(|n| {
                         n.alive
                             && ctx.world.get(n.entity).is_some_and(|e| {
-                                let (fy, hy) = body_y_range(e.position.y);
+                                let (fy, hy) = body_y_range(e.position.y, st.player_height);
                                 e.position.x.floor() as i32 == cx
                                     && e.position.z.floor() as i32 == cz
                                     && (fy..=hy).contains(&cy)
@@ -3714,13 +3757,14 @@ mod tests {
             buttons: BTN_JUMP,
             ..Default::default()
         };
+        let player_height = sim.state.player_height;
         for _ in 0..8 {
             sim.tick(BTreeMap::from([(p1, jump)]));
             let pos = sim.world.get(ent_id).expect("player").position;
             assert!(
-                pos.y + PLAYER_HEIGHT <= ceiling_y as f32 + 1e-4,
+                pos.y + player_height <= ceiling_y as f32 + 1e-4,
                 "player head {} clipped through ceiling at {}",
-                pos.y + PLAYER_HEIGHT,
+                pos.y + player_height,
                 ceiling_y
             );
         }
@@ -4008,6 +4052,7 @@ mod tests {
                         seed,
                         pos.x,
                         pos.z,
+                        sim.state.player_height,
                     ),
                     "seed {seed}: {pos:?}"
                 );

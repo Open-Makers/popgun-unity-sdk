@@ -163,12 +163,16 @@ impl DifficultyProfile {
             BotDifficulty::Easy => {
                 self.evade_speed = 80.0;
                 self.max_turn_rate_rad = 0.65;
+                self.close_pass_dist = 250.0;
+                self.fire_range = 400.0;
                 self.fire_min_cos = 0.985;
                 self.aim_error_m = 14.0;
                 self.fire_delay_secs = 2.0;
             }
             BotDifficulty::Normal => {
                 self.patrol_speed = 100.0;
+                self.close_pass_dist = 250.0;
+                self.fire_range = 450.0;
                 self.attack_speed = 105.0;
                 self.evade_speed = 98.0;
                 self.fire_min_cos = 0.990;

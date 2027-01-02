@@ -51,9 +51,6 @@ pub fn decode_ammo_payload(payload: &[u8]) -> Option<(u8, u8)> {
     }
 }
 
-/// Max primary-fire gimbal angle from the ship nose in Carrier Assault (24° client + 2° tolerance).
-const CARRIERS_GIMBAL_MAX_RAD: f32 = 26.0 * std::f32::consts::PI / 180.0;
-
 fn clamp_dir_to_cone(dir: Vec3, nose: Vec3, max_rad: f32) -> Vec3 {
     let cos_max = max_rad.cos();
     let dot = dir.dot(nose);
@@ -1783,7 +1780,7 @@ impl GameRules for SpaceRules {
             let forward = ship.aim_dir;
             let nose = decode_aim_oct(input.nose_oct_x, input.nose_oct_y).map(Vec3::from);
             let primary_dir = match nose {
-                Some(n) => clamp_dir_to_cone(forward, n, CARRIERS_GIMBAL_MAX_RAD),
+                Some(n) => clamp_dir_to_cone(forward, n, cfg.assault.gimbal_max_rad),
                 None => forward,
             };
             let team = ship.team;
@@ -1985,6 +1982,7 @@ impl GameRules for SpaceRules {
                         obs_end,
                         rel_hull_t,
                         allow_graze,
+                        cfg.assault.subsystem_hull_graze_m,
                         pos,
                         ship.aim_dir,
                         radius,
@@ -2150,6 +2148,7 @@ impl GameRules for SpaceRules {
                         obs_end,
                         rel_hull_t,
                         allow_graze,
+                        cfg.assault.subsystem_hull_graze_m,
                         pos,
                         ship.aim_dir,
                         radius,
@@ -4582,18 +4581,27 @@ mod tests {
             "settings.toml must classify at least one setting as basic"
         );
 
-        // Verify all 30 keys read by SpaceArenaServerRules.cpp exist.
+        // Verify all keys read by SpaceArenaServerRules.cpp exist.
         const UNREAL_KEYS: &[&str] = &[
             "boost_multiplier",
+            "laser_cooldown",
+            "laser_damage",
             "laser_range",
             "max_hull",
             "max_shield",
             "max_speed",
             "missile_cooldown",
+            "missile_damage",
             "missile_lock_range",
             "missile_speed",
             "missile_ttl",
+            "missile_turn_rate",
             "respawn_secs",
+            "shield_regen_delay",
+            "shield_regen_per_sec",
+            "ship_radius",
+            "assault.gimbal_max_rad",
+            "assault.laser_ship_radius",
             "assault.match_secs",
             "assault.missile_ammo",
             "assault.resupply_range",

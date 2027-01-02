@@ -10,9 +10,9 @@ use sim::Fnv1a64;
 
 use crate::carriers::{
     EXTERIOR_DOCK_RANGE, ExteriorDockPlan, Hull, HullContact, HullData, LocalBox,
-    OUTER_ANCHOR_COUNT, PAD_HEIGHT_ABOVE_FLOOR, Profile, SUBSYSTEM_ANCHOR_COUNT,
-    bridge_boxes_with_params, flip_y, hull_body_with_spine, hull_sphere, quantise,
-    separate_hull_pair, sweep_hull_data, tapered, ue_to_server,
+    OUTER_ANCHOR_COUNT, Profile, SUBSYSTEM_ANCHOR_COUNT, bridge_boxes_with_params, flip_y,
+    hull_body_with_spine, hull_sphere, quantise, separate_hull_pair, sweep_hull_data, tapered,
+    ue_to_server,
 };
 use crate::{DEFAULT_SHIP_RADIUS, MAX_MAP_RANGE, MAX_OBSTACLES, Obstacle, sphere_sweep_hit};
 
@@ -32,6 +32,7 @@ const EXPECTED_ENGINES: usize = 4;
 struct RawSpaceMap {
     arena_radius: f32,
     anchor_lift: f32,
+    pad_height_above_floor: f32,
     spine: RawSpine,
     bridge: RawBridge,
     asteroids: Vec<RawAsteroid>,
@@ -290,6 +291,7 @@ struct BastionZones {
 pub struct SpaceMap {
     arena_radius: f32,
     anchor_lift: f32,
+    pad_height_above_floor: f32,
     /// `[0]` = Aurora (team 1), `[1]` = Bastion (team 2).
     hulls: [HullData; 2],
     aurora_team: u8,
@@ -813,6 +815,7 @@ fn compute_content_hash(map: &SpaceMap) -> u64 {
     h.write_bytes(b"popgun-space/map/v1");
     h.write_f32(map.arena_radius);
     h.write_f32(map.anchor_lift);
+    h.write_f32(map.pad_height_above_floor);
 
     // Built hull data (both hulls in canonical order: Aurora, Bastion).
     for hull in &map.hulls {
@@ -969,6 +972,13 @@ impl SpaceMap {
             return Err(format!(
                 "anchor_lift must be >= 0 (got {})",
                 raw.anchor_lift
+            ));
+        }
+        check_finite_f32("pad_height_above_floor", raw.pad_height_above_floor)?;
+        if raw.pad_height_above_floor < 0.0 {
+            return Err(format!(
+                "pad_height_above_floor must be >= 0 (got {})",
+                raw.pad_height_above_floor
             ));
         }
         check_pos_f64("spine.half_width", raw.spine.half_width)?;
@@ -1362,6 +1372,7 @@ impl SpaceMap {
         let mut map = Self {
             arena_radius: raw.arena_radius,
             anchor_lift: raw.anchor_lift,
+            pad_height_above_floor: raw.pad_height_above_floor,
             hulls,
             aurora_team: aurora.team,
             bastion_team: bastion.team,
@@ -1392,6 +1403,13 @@ impl SpaceMap {
             return Err(format!(
                 "anchor_lift must be >= 0 (got {})",
                 self.anchor_lift
+            ));
+        }
+        check_finite_f32("pad_height_above_floor", self.pad_height_above_floor)?;
+        if self.pad_height_above_floor < 0.0 {
+            return Err(format!(
+                "pad_height_above_floor must be >= 0 (got {})",
+                self.pad_height_above_floor
             ));
         }
         if self.aurora_team != crate::TEAM_AURORA || self.bastion_team != crate::TEAM_BASTION {
@@ -1708,8 +1726,13 @@ impl SpaceMap {
         let step_x = (xb - xa - 2.0 * z.pad_x_margin) / (z.pad_cols - 1) as f32;
         let x = xa + z.pad_x_margin + col as f32 * step_x;
         let y = z.pad_rows_y[row];
-        let pad_z = z.hangar_z[0] as f32 + PAD_HEIGHT_ABOVE_FLOOR;
+        let pad_z = z.hangar_z[0] as f32 + self.pad_height_above_floor;
         self.aurora_to_server([x, y, pad_z])
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pad_height_above_floor(&self) -> f32 {
+        self.pad_height_above_floor
     }
 
     #[must_use]
@@ -1727,7 +1750,7 @@ impl SpaceMap {
                     (z.slab_x[1] - z.slab_x[0] - 2.0 * z.pad_x_margin) / (z.pad_cols - 1) as f32;
                 let x = z.slab_x[0] + z.pad_x_margin + col as f32 * step_x;
                 let y = z.pad_rows_y[row];
-                self.bastion_to_server([x, y, z.floor_z + PAD_HEIGHT_ABOVE_FLOOR])
+                self.bastion_to_server([x, y, z.floor_z + self.pad_height_above_floor])
             }
         }
     }
@@ -1931,7 +1954,7 @@ mod tests {
         assert_eq!(lf, crlf);
 
         // Golden hash sentinel (updated only when maps/carriers.toml geometry changes intentionally).
-        const GOLDEN_HASH: u64 = 0x8264_47b8_e9c5_ec43;
+        const GOLDEN_HASH: u64 = 0x83b7_cf26_33ff_5d3b;
         assert_eq!(
             lf.content_hash(),
             GOLDEN_HASH,

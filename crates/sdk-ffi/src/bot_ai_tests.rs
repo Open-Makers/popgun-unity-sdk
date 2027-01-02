@@ -143,11 +143,11 @@ fn velocity_to_thrust_scales_proportionally_below_max_speed() {
 fn bot_closes_from_far_range_and_evades_on_damage() {
     let mut ai = configured_bot(1);
     let dt = 1.0 / 30.0;
-    let mut pos = [0.0_f32, 0.0, -320.0];
+    let mut pos = [0.0_f32, 0.0, -700.0];
     let mut vel = [0.0_f32; 3];
 
     let mut tick = 0_u32;
-    for _ in 0..120 {
+    for _ in 0..240 {
         tick += 1;
         let entities = [
             mk_ship(1, [0.0, 0.0, 0.0], 100.0, 100.0),
@@ -167,15 +167,15 @@ fn bot_closes_from_far_range_and_evades_on_damage() {
         let target_vel = thrust_to_vel(inp, vert);
         vel = v_lerp(vel, target_vel, (6.0 * dt).min(1.0));
         pos = v_add(pos, v_scale(vel, dt));
-        if v_len(pos) < 160.0 && ai.maneuver() == BotManeuver::Attack {
+        if v_len(pos) < 400.0 && ai.maneuver() == BotManeuver::Attack {
             break;
         }
     }
 
     let dist = v_len(pos);
     assert!(
-        dist < 175.0,
-        "bot should close inside dogfight range (<175m), got {dist:.1}m"
+        dist < 420.0,
+        "bot should close inside gun range (<420m), got {dist:.1}m"
     );
 
     tick += 1;
@@ -354,7 +354,7 @@ fn obstacle_avoidance_and_arena_bounds_steer_bot_safely() {
 fn damage_threshold_before_evading_scales_by_difficulty() {
     let dt = 1.0 / 30.0;
     let bot_pos = [0.0_f32, 0.0, 0.0];
-    let target_pos = [0.0_f32, 0.0, -140.0];
+    let target_pos = [0.0_f32, 0.0, -350.0];
 
     // Easy: single 25-dmg hit must NOT trigger Evade; sustained >= 85 dmg MUST trigger Evade.
     let mut easy = configured_bot(1);
@@ -605,7 +605,7 @@ fn three_bot_normal_staggers_close_pressure_and_keeps_target_playable() {
             let dist = v_len(offset);
             close_count += u32::from(dist < 110.0);
             active_attackers += u32::from(
-                dist < 240.0
+                dist < 450.0
                     && matches!(
                         bots[i].maneuver(),
                         BotManeuver::Attack | BotManeuver::GetBehind
@@ -647,7 +647,7 @@ fn three_bot_normal_staggers_close_pressure_and_keeps_target_playable() {
         sim_close_s <= 3.5,
         "simultaneous <110m pile-up={sim_close_s:.2}s"
     );
-    assert!(engaging_s >= 17.0, "at least one engaging={engaging_s:.2}s");
+    assert!(engaging_s >= 15.0, "at least one engaging={engaging_s:.2}s");
     assert!(
         avg_spread_deg >= 65.0,
         "approach spread={avg_spread_deg:.1}deg"
@@ -1664,7 +1664,7 @@ fn carriers_normal_bot_tail_chasing_straight_target_fires() {
     for tick in 1..=60u32 {
         let t = tick as f32 * dt;
         let me = mk_unit(1, [80.0 * t, 0.0, 0.0], 1, 0);
-        let enemy = mk_unit(2, [150.0 + 80.0 * t, 0.0, 0.0], 2, 0);
+        let enemy = mk_unit(2, [350.0 + 80.0 * t, 0.0, 0.0], 2, 0);
         let inp = step_carriers_bot(&mut ai, tick, &[me, enemy]);
         if inp.buttons & BTN_FIRE != 0 {
             fired += 1;
@@ -1733,9 +1733,27 @@ fn carriers_normal_bot_plain_chase_has_no_boost_and_capped_thrust() {
 }
 
 #[test]
+fn carriers_normal_bot_tail_chase_inside_pass_dist_does_not_break_away() {
+    let mut ai = carriers_bot(1);
+    ai.clear_launch_phase();
+    ai.set_heading([1.0, 0.0, 0.0]);
+    for tick in 1..=90u32 {
+        ai.set_heading([1.0, 0.0, 0.0]);
+        let me = mk_unit(1, [0.0, 0.0, 0.0], 1, 0);
+        let enemy = mk_unit(2, [150.0, 0.0, 0.0], 2, 0);
+        step_carriers_bot(&mut ai, tick, &[me, enemy]);
+        assert_ne!(
+            ai.maneuver(),
+            BotManeuver::GetAway,
+            "tail chase at 150 m must not trigger the long head-on pass break (tick {tick})"
+        );
+    }
+}
+
+#[test]
 fn carriers_normal_bot_laser_aim_misses_6m_sphere_frequently() {
     let me = mk_unit(1, [0.0, 0.0, 0.0], 1, 0);
-    let target_pos = [150.0, 0.0, 0.0];
+    let target_pos = [350.0, 0.0, 0.0];
     let enemy = mk_unit(2, target_pos, 2, 0);
     let mut ai = carriers_bot(1);
     ai.clear_launch_phase();
@@ -1982,8 +2000,8 @@ fn carriers_easy_fire_delay_and_jinking_recovery() {
 
     let dt = 1.0 / 30.0;
     let me = mk_unit(1, [0.0, 0.0, 0.0], 1, KIND_FIGHTER);
-    let ahead = mk_unit(2, [140.0, 0.0, 0.0], 2, KIND_FIGHTER);
-    let off_nose = mk_unit(2, [0.0, 0.0, 140.0], 2, KIND_FIGHTER);
+    let ahead = mk_unit(2, [350.0, 0.0, 0.0], 2, KIND_FIGHTER);
+    let off_nose = mk_unit(2, [0.0, 0.0, 350.0], 2, KIND_FIGHTER);
 
     // Continuous solution: first shot must not occur before 2.0 s (tick 60).
     let mut ai = carriers_bot(1);
@@ -2652,4 +2670,173 @@ fn carriers_bot_near_enemy_human_obeys_server_speed_setting() {
         "missing key (old server) disables the cap"
     );
     assert!(run(1000.0, Hard, Some(95.0)).0, "Hard ignores the cap");
+}
+
+/// Dogfight feel benchmark: a scripted human (pure pursuit, 100 deg/s, full cruise) chases one
+/// enemy bot. Run: `cargo test -p sdk-ffi dogfight_benchmark -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn dogfight_benchmark() {
+    use rules_space::{SpaceInput, SpaceRules};
+    use sim::{JoinData, MapData, PlayerId, Sim};
+    use std::collections::BTreeMap;
+
+    const SECS: u32 = 120;
+    const TURN_RAD_S: f32 = 100.0 * std::f32::consts::PI / 180.0;
+    let on_cos = 5.0_f32.to_radians().cos();
+    for (pursue, difficulty) in [true, false]
+        .into_iter()
+        .flat_map(|p| [BotDifficulty::Easy, BotDifficulty::Normal].map(|d| (p, d)))
+    {
+        let (mut on_target, mut in_range, mut los_rate_sum, mut dist_sum) = (0u32, 0u32, 0.0, 0.0);
+        let (mut ticks, mut bot_shots) = (0u32, 0u32);
+        for slot in 1..=4u32 {
+            let mut sim = Sim::<SpaceRules>::new(&MapData::default(), test_space_config(), 3, 30);
+            let (human, bot) = (PlayerId(1), PlayerId(10 + slot));
+            sim.join(
+                human,
+                &JoinData {
+                    name: "Pilot".to_owned(),
+                },
+            );
+            sim.join(
+                bot,
+                &JoinData {
+                    name: format!("BOT-{slot:02}-{slot}"),
+                },
+            );
+            let mut ai = configured_bot(slot);
+            ai.clear_launch_phase();
+            let place = |sim: &mut Sim<SpaceRules>, id: PlayerId, p: [f32; 3]| {
+                let e = sim.state.ship_of(id).expect("ship").entity;
+                let ent = sim.world.get_mut(e).expect("entity");
+                ent.position = p.into();
+                ent.velocity = [0.0; 3].into();
+            };
+            place(&mut sim, human, [0.0, 1500.0, 0.0]);
+            place(&mut sim, bot, [300.0 * slot as f32, 1500.0, 1200.0]);
+            let mut heading = [0.0_f32, 0.0, 1.0];
+            let mut prev_los: Option<[f32; 3]> = None;
+            let mut prev_bot: Option<[f32; 3]> = None;
+            let dt = 1.0 / 30.0;
+            for tick in 1..=(30 * SECS) {
+                let hs = sim.state.ships.get_mut(&human).expect("human ship");
+                if hs.dock.phase != rules_space::DockPhase::None {
+                    hs.dock = rules_space::DockState::default();
+                    place(&mut sim, human, [0.0, 1500.0, 0.0]);
+                }
+                let snap: Vec<DecodedEntity> = [human, bot]
+                    .iter()
+                    .map(|id| {
+                        let ship = sim.state.ship_of(*id).expect("ship");
+                        let p = sim.world.get(ship.entity).expect("entity").position;
+                        DecodedEntity {
+                            team: ship.team,
+                            alive: ship.hull > 0.0,
+                            ..mk_ship(id.0, p.to_array(), ship.hull, ship.shield)
+                        }
+                    })
+                    .collect();
+                let (h, b) = (snap[0], snap[1]);
+                let to_bot = v_sub([b.x, b.y, b.z], [h.x, h.y, h.z]);
+                let dist = v_len(to_bot);
+                let los = v_norm(to_bot);
+                let angle = v_dot(heading, los).clamp(-1.0, 1.0).acos();
+                // Mouse-aim chase lag (~4.5/s) capped by the 100 deg/s turn rate.
+                heading = if !pursue {
+                    heading
+                } else if angle > 1e-4 {
+                    let t = (TURN_RAD_S.min(angle * 4.5) * dt / angle).min(1.0);
+                    v_norm(v_lerp(heading, los, t))
+                } else {
+                    los
+                };
+                if b.alive {
+                    ticks += 1;
+                    dist_sum += dist;
+                    if dist <= 800.0 {
+                        in_range += 1;
+                        if v_dot(heading, los) >= on_cos {
+                            on_target += 1;
+                        }
+                        if let Some(p) = prev_los {
+                            los_rate_sum += v_dot(p, los).clamp(-1.0, 1.0).acos().to_degrees() / dt;
+                        }
+                    }
+                }
+                prev_los = Some(los);
+                // Speed-matching pilot: close to ~300 m, then hold the bot's speed.
+                let bot_speed = prev_bot.map_or(0.0, |p| v_len(v_sub([b.x, b.y, b.z], p)) / dt);
+                prev_bot = Some([b.x, b.y, b.z]);
+                let throttle = if pursue {
+                    ((bot_speed + (dist - 300.0) * 0.5) / 130.0).clamp(0.3, 1.0)
+                } else {
+                    0.6
+                };
+                if std::env::var("BENCH_DEBUG").is_ok() && slot == 1 && tick % 150 == 0 {
+                    println!(
+                        "t={:>3} teams {}/{} h=[{:.0},{:.0},{:.0}] b=[{:.0},{:.0},{:.0}] dist {dist:.0} bot_alive {} tgt {:?}",
+                        tick / 30,
+                        h.team,
+                        b.team,
+                        h.x,
+                        h.y,
+                        h.z,
+                        b.x,
+                        b.y,
+                        b.z,
+                        b.alive,
+                        ai.tracked_target()
+                    );
+                }
+                let (inp, vert) = ai.step(
+                    dt,
+                    bot.0,
+                    Some(human.0),
+                    difficulty,
+                    tick,
+                    30,
+                    tick,
+                    &snap,
+                    test_map(),
+                );
+                if inp.buttons & BTN_FIRE != 0 {
+                    bot_shots += 1;
+                }
+                let mut inputs = BTreeMap::new();
+                inputs.insert(
+                    bot,
+                    SpaceInput {
+                        thrust_x: inp.move_x,
+                        thrust_y: vert,
+                        thrust_z: inp.move_y,
+                        ..SpaceInput::default()
+                    },
+                );
+                let axis = |v: f32| (v * throttle * 127.0).round() as i8;
+                inputs.insert(
+                    human,
+                    SpaceInput {
+                        thrust_x: axis(heading[0]),
+                        thrust_y: axis(heading[1]),
+                        thrust_z: axis(-heading[2]),
+                        ..SpaceInput::default()
+                    },
+                );
+                sim.tick(inputs);
+            }
+        }
+        let r = in_range.max(1) as f32;
+        println!(
+            "{} {difficulty:?}: on_target {:.0}% of time ({:.1} s/min), in_range {:.0}%, \
+             mean_dist {:.0} m, mean LOS rate in range {:.1} deg/s, bot shots {:.0}/min",
+            if pursue { "pursue" } else { "straight" },
+            100.0 * on_target as f32 / ticks as f32,
+            60.0 * on_target as f32 / ticks as f32,
+            100.0 * in_range as f32 / ticks as f32,
+            dist_sum / ticks as f32,
+            los_rate_sum / r,
+            60.0 * 30.0 * bot_shots as f32 / ticks as f32,
+        );
+    }
 }

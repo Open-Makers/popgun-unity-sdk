@@ -30,11 +30,6 @@ pub const MAX_HIT_RADIUS: f32 = 45.0;
 const TURRET_PIVOT_LIFT: f32 = 7.0;
 const TURRET_BARREL_LEN: f32 = 20.0;
 const PLASMA_HIT_PAD: f32 = 1.5;
-/// Grazing tolerance (metres) so shots landing on an outer subsystem sphere are not eaten by the
-/// adjacent hull plate beneath/behind its mount.
-const SUBSYSTEM_HULL_GRAZE_M: f32 = 4.0;
-/// Hitscan laser hit sphere radius (metres) for fighters and bombers in Carrier Assault.
-const CARRIERS_LASER_SHIP_RADIUS: f32 = 6.0;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AssaultConfig {
@@ -42,6 +37,12 @@ pub struct AssaultConfig {
     pub round_reset_secs: f32,
     pub resupply_range: f32,
     pub missile_ammo: u8,
+    /// Max primary-fire gimbal angle from the ship nose (radians; 24° client + 2° tolerance).
+    pub gimbal_max_rad: f32,
+    /// Hitscan laser hit sphere radius (metres) for fighters and bombers.
+    pub laser_ship_radius: f32,
+    /// Grazing tolerance (metres) so shots on outer carrier subsystems are not eaten by the host hull plate.
+    pub subsystem_hull_graze_m: f32,
     /// Client SDK bots (Easy/Normal) speed cap within engage range of an enemy human; 0 = off.
     pub bot_near_human_max_speed: f32,
     pub torpedo: TorpedoConfig,
@@ -99,10 +100,11 @@ pub struct SubsystemStats {
 }
 
 impl AssaultConfig {
-    /// Largest hit sphere radius across subsystems, torpedoes and `ship_radius` (spatial broadphase bound).
+    /// Largest hit sphere radius across subsystems, torpedoes, laser ship radius and `ship_radius` (spatial broadphase bound).
     pub fn max_hit_radius(&self, ship_radius: f32) -> f32 {
         [
             ship_radius,
+            self.laser_ship_radius,
             self.torpedo.hit_radius,
             self.subsystems.shield_gen.hit_radius,
             self.subsystems.turret.hit_radius,
@@ -151,6 +153,19 @@ impl AssaultConfig {
         pos("assault.match_secs", self.match_secs)?;
         non_neg("assault.round_reset_secs", self.round_reset_secs)?;
         non_neg("assault.resupply_range", self.resupply_range)?;
+        if !(self.gimbal_max_rad.is_finite()
+            && self.gimbal_max_rad > 0.0
+            && self.gimbal_max_rad <= std::f32::consts::FRAC_PI_2)
+        {
+            return Err("assault.gimbal_max_rad must be in (0, PI/2]".into());
+        }
+        hit_radius("assault.laser_ship_radius", self.laser_ship_radius)?;
+        range(
+            "assault.subsystem_hull_graze_m",
+            self.subsystem_hull_graze_m,
+            0.0,
+            50.0,
+        )?;
         range(
             "assault.bot_near_human_max_speed",
             self.bot_near_human_max_speed,
@@ -215,7 +230,7 @@ pub fn kind_hit_radius(cfg: &SpaceConfig, kind: u8) -> f32 {
 
 pub fn laser_hit_radius(cfg: &SpaceConfig, kind: u8) -> f32 {
     if matches!(kind, KIND_FIGHTER | KIND_BOMBER) {
-        CARRIERS_LASER_SHIP_RADIUS
+        cfg.assault.laser_ship_radius
     } else {
         kind_hit_radius(cfg, kind)
     }
@@ -235,26 +250,24 @@ pub fn kind_max_hp(cfg: &SpaceConfig, kind: u8) -> f32 {
 
 /// Ray-sphere hit test for an outer carrier subsystem that allows grazing the host hull plate
 /// beneath/behind the mount while blocking shots through the opposite hull or a friendly hull.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn subsystem_segment_hit(
     origin: Vec3,
     full_end: Vec3,
     hull_t: f32,
     allow_hull_graze: bool,
+    hull_graze_m: f32,
     pos: Vec3,
     outward: Vec3,
     radius: f32,
 ) -> Option<f32> {
     let (entry_t, _) = sphere_sweep_hit(origin, full_end, pos, radius)?;
     let hit_pos = origin.lerp(full_end, entry_t);
-    if outward.length_squared() > 1e-4 && (hit_pos - pos).dot(outward) < -SUBSYSTEM_HULL_GRAZE_M {
+    if outward.length_squared() > 1e-4 && (hit_pos - pos).dot(outward) < -hull_graze_m {
         return None;
     }
     let seg_len = origin.distance(full_end);
-    let graze = if allow_hull_graze {
-        SUBSYSTEM_HULL_GRAZE_M
-    } else {
-        0.0
-    };
+    let graze = if allow_hull_graze { hull_graze_m } else { 0.0 };
     if entry_t * seg_len <= hull_t * seg_len + graze {
         Some(entry_t * seg_len)
     } else {

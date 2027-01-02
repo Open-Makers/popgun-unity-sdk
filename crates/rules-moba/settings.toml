@@ -270,3 +270,507 @@ label = "Unit avoidance radius (m)"
 description = "Steering separation radius in meters used to keep moving units apart."
 level = "expert"
 group = "Physics"
+
+[[setting]]
+path = "core_vision_radius"
+default = 18.0
+min = 1.0
+max = 60.0
+label = "Core vision radius (m)"
+description = "Fog-of-war sight radius in meters around each team's base core."
+level = "expert"
+group = "Vision"
+
+[[setting]]
+path = "fountain_heal_radius"
+default = 8.0
+min = 1.0
+max = 30.0
+label = "Fountain heal radius (m)"
+description = "Distance from team base fountain within which heroes rapidly regenerate HP and mana."
+level = "expert"
+group = "Match"
+
+# ---- Abilities ----
+
+[[setting]]
+path = "abilities.q.cooldown_secs"
+default = 4.0
+min = 0.5
+max = 120.0
+label = "Q (Arcane Bolt) cooldown (s)"
+description = "Base cooldown of ability Q in seconds."
+level = "expert"
+group = "Abilities"
+
+[[setting]]
+path = "abilities.q.cast_time_secs"
+default = 0.15
+min = 0.0
+max = 5.0
+label = "Q cast time (s)"
+description = "Wind-up cast duration of ability Q in seconds."
+level = "expert"
+group = "Abilities"
+
+[[setting]]
+path = "abilities.q.range"
+default = 14.0
+min = 1.0
+max = 50.0
+label = "Q range (m)"
+description = "Maximum cast range of ability Q in meters."
+level = "expert"
+group = "Abilities"
+
+[[setting]]
+path = "abilities.q.aoe_radius"
+default = 3.5
+min = 0.0
+max = 25.0
+label = "Q AoE radius (m)"
+description = "Area-of-effect impact radius of ability Q in meters."
+level = "expert"
+group = "Abilities"
+
+[[setting]]
+path = "abilities.q.damage"
+default = 110.0
+min = 0.0
+max = 2000.0
+label = "Q damage"
+description = "Damage dealt by ability Q."
+level = "expert"
+group = "Abilities"
+
+[[setting]]
+path = "abilities.q.mana_cost"
+default = 45.0
+min = 0.0
+max = 1000.0
+label = "Q mana cost"
+description = "Mana spent when casting ability Q."
+level = "expert"
+group = "Abilities"
+
+[[setting]]
+path = "abilities.w.cooldown_secs"
+default = 10.0
+min = 0.5
+max = 120.0
+label = "W (Shockwave) cooldown (s)"
+description = "Base cooldown of ability W in seconds."
+level = "expert"
+group = "Abilities"
+
+[[setting]]
+path = "abilities.w.cast_time_secs"
+default = 0.25
+min = 0.0
+max = 5.0
+label = "W cast time (s)"
+description = "Wind-up cast duration of ability W in seconds."
+level = "expert"
+group = "Abilities"
+
+[[setting]]
+path = "abilities.w.range"
+default = 10.0
+min = 1.0
+max = 50.0
+label = "W range (m)"
+description = "Maximum cast range of ability W in meters."
+level = "expert"
+group = "Abilities"
+
+[[setting]]
+path = "abilities.w.aoe_radius"
+default = 5.0
+min = 0.0
+max = 25.0
+label = "W AoE radius (m)"
+description = "Area-of-effect impact radius of ability W in meters."
+level = "expert"
+group = "Abilities"
+
+[[setting]]
+path = "abilities.w.damage"
+default = 140.0
+min = 0.0
+max = 2000.0
+label = "W damage"
+description = "Damage dealt by ability W."
+level = "expert"
+group = "Abilities"
+
+[[setting]]
+path = "abilities.w.mana_cost"
+default = 80.0
+min = 0.0
+max = 1000.0
+label = "W mana cost"
+description = "Mana spent when casting ability W."
+level = "expert"
+group = "Abilities"
+
+[[setting]]
+path = "abilities.e.cooldown_secs"
+default = 12.0
+min = 0.5
+max = 120.0
+label = "E (Phase Step) cooldown (s)"
+description = "Base cooldown of ability E in seconds."
+level = "expert"
+group = "Abilities"
+
+[[setting]]
+path = "abilities.e.cast_time_secs"
+default = 0.05
+min = 0.0
+max = 5.0
+label = "E cast time (s)"
+description = "Wind-up cast duration of ability E in seconds."
+level = "expert"
+group = "Abilities"
+
+[[setting]]
+path = "abilities.e.range"
+default = 9.0
+min = 1.0
+max = 50.0
+label = "E range (m)"
+description = "Maximum blink distance of ability E in meters."
+level = "expert"
+group = "Abilities"
+
+[[setting]]
+path = "abilities.e.aoe_radius"
+default = 0.0
+min = 0.0
+max = 25.0
+label = "E AoE radius (m)"
+description = "Area-of-effect radius of ability E in meters (0 for blink)."
+level = "expert"
+group = "Abilities"
+
+[[setting]]
+path = "abilities.e.damage"
+default = 0.0
+min = 0.0
+max = 2000.0
+label = "E damage"
+description = "Damage dealt by ability E (0 for blink)."
+level = "expert"
+group = "Abilities"
+
+[[setting]]
+path = "abilities.e.mana_cost"
+default = 60.0
+min = 0.0
+max = 1000.0
+label = "E mana cost"
+description = "Mana spent when casting ability E."
+level = "expert"
+group = "Abilities"
+
+[[setting]]
+path = "abilities.r.cooldown_secs"
+default = 35.0
+min = 0.5
+max = 300.0
+label = "R (Astral Meteor) cooldown (s)"
+description = "Base cooldown of ability R in seconds."
+level = "expert"
+group = "Abilities"
+
+[[setting]]
+path = "abilities.r.cast_time_secs"
+default = 0.45
+min = 0.0
+max = 5.0
+label = "R cast time (s)"
+description = "Wind-up cast duration of ability R in seconds."
+level = "expert"
+group = "Abilities"
+
+[[setting]]
+path = "abilities.r.range"
+default = 16.0
+min = 1.0
+max = 60.0
+label = "R range (m)"
+description = "Maximum cast range of ability R in meters."
+level = "expert"
+group = "Abilities"
+
+[[setting]]
+path = "abilities.r.aoe_radius"
+default = 6.5
+min = 0.0
+max = 25.0
+label = "R AoE radius (m)"
+description = "Area-of-effect impact radius of ability R in meters."
+level = "expert"
+group = "Abilities"
+
+[[setting]]
+path = "abilities.r.damage"
+default = 280.0
+min = 0.0
+max = 5000.0
+label = "R damage"
+description = "Damage dealt by ability R."
+level = "expert"
+group = "Abilities"
+
+[[setting]]
+path = "abilities.r.mana_cost"
+default = 120.0
+min = 0.0
+max = 1000.0
+label = "R mana cost"
+description = "Mana spent when casting ability R."
+level = "expert"
+group = "Abilities"
+
+# ---- Items ----
+
+[[setting]]
+path = "items.item_1.cost"
+default = 350
+min = 1
+max = 100000
+label = "Item 1 (Iron Blade) cost"
+description = "Gold cost of Iron Blade."
+level = "expert"
+group = "Items"
+
+[[setting]]
+path = "items.item_1.bonus_hp"
+default = 0.0
+min = 0.0
+max = 5000.0
+label = "Item 1 bonus HP"
+description = "Bonus maximum HP granted by Iron Blade."
+level = "expert"
+group = "Items"
+
+[[setting]]
+path = "items.item_1.bonus_damage"
+default = 20.0
+min = 0.0
+max = 500.0
+label = "Item 1 bonus damage"
+description = "Bonus attack damage granted by Iron Blade."
+level = "expert"
+group = "Items"
+
+[[setting]]
+path = "items.item_1.bonus_speed"
+default = 0.0
+min = 0.0
+max = 15.0
+label = "Item 1 bonus speed (m/s)"
+description = "Bonus movement speed granted by Iron Blade."
+level = "expert"
+group = "Items"
+
+[[setting]]
+path = "items.item_1.bonus_mana"
+default = 0.0
+min = 0.0
+max = 5000.0
+label = "Item 1 bonus mana"
+description = "Bonus maximum mana granted by Iron Blade."
+level = "expert"
+group = "Items"
+
+[[setting]]
+path = "items.item_1.cdr_pct"
+default = 0.0
+min = 0.0
+max = 0.40
+label = "Item 1 cooldown reduction"
+description = "Cooldown reduction fraction (0..0.40) granted by Iron Blade."
+level = "expert"
+group = "Items"
+
+[[setting]]
+path = "items.item_2.cost"
+default = 300
+min = 1
+max = 100000
+label = "Item 2 (Swift Boots) cost"
+description = "Gold cost of Swift Boots."
+level = "expert"
+group = "Items"
+
+[[setting]]
+path = "items.item_2.bonus_hp"
+default = 50.0
+min = 0.0
+max = 5000.0
+label = "Item 2 bonus HP"
+description = "Bonus maximum HP granted by Swift Boots."
+level = "expert"
+group = "Items"
+
+[[setting]]
+path = "items.item_2.bonus_damage"
+default = 0.0
+min = 0.0
+max = 500.0
+label = "Item 2 bonus damage"
+description = "Bonus attack damage granted by Swift Boots."
+level = "expert"
+group = "Items"
+
+[[setting]]
+path = "items.item_2.bonus_speed"
+default = 1.2
+min = 0.0
+max = 15.0
+label = "Item 2 bonus speed (m/s)"
+description = "Bonus movement speed granted by Swift Boots."
+level = "expert"
+group = "Items"
+
+[[setting]]
+path = "items.item_2.bonus_mana"
+default = 0.0
+min = 0.0
+max = 5000.0
+label = "Item 2 bonus mana"
+description = "Bonus maximum mana granted by Swift Boots."
+level = "expert"
+group = "Items"
+
+[[setting]]
+path = "items.item_2.cdr_pct"
+default = 0.0
+min = 0.0
+max = 0.40
+label = "Item 2 cooldown reduction"
+description = "Cooldown reduction fraction (0..0.40) granted by Swift Boots."
+level = "expert"
+group = "Items"
+
+[[setting]]
+path = "items.item_3.cost"
+default = 400
+min = 1
+max = 100000
+label = "Item 3 (Sapphire Tome) cost"
+description = "Gold cost of Sapphire Tome."
+level = "expert"
+group = "Items"
+
+[[setting]]
+path = "items.item_3.bonus_hp"
+default = 0.0
+min = 0.0
+max = 5000.0
+label = "Item 3 bonus HP"
+description = "Bonus maximum HP granted by Sapphire Tome."
+level = "expert"
+group = "Items"
+
+[[setting]]
+path = "items.item_3.bonus_damage"
+default = 0.0
+min = 0.0
+max = 500.0
+label = "Item 3 bonus damage"
+description = "Bonus attack damage granted by Sapphire Tome."
+level = "expert"
+group = "Items"
+
+[[setting]]
+path = "items.item_3.bonus_speed"
+default = 0.0
+min = 0.0
+max = 15.0
+label = "Item 3 bonus speed (m/s)"
+description = "Bonus movement speed granted by Sapphire Tome."
+level = "expert"
+group = "Items"
+
+[[setting]]
+path = "items.item_3.bonus_mana"
+default = 150.0
+min = 0.0
+max = 5000.0
+label = "Item 3 bonus mana"
+description = "Bonus maximum mana granted by Sapphire Tome."
+level = "expert"
+group = "Items"
+
+[[setting]]
+path = "items.item_3.cdr_pct"
+default = 0.15
+min = 0.0
+max = 0.40
+label = "Item 3 cooldown reduction"
+description = "Cooldown reduction fraction (0..0.40) granted by Sapphire Tome."
+level = "expert"
+group = "Items"
+
+[[setting]]
+path = "items.item_4.cost"
+default = 450
+min = 1
+max = 100000
+label = "Item 4 (Aegis Bulwark) cost"
+description = "Gold cost of Aegis Bulwark."
+level = "expert"
+group = "Items"
+
+[[setting]]
+path = "items.item_4.bonus_hp"
+default = 220.0
+min = 0.0
+max = 5000.0
+label = "Item 4 bonus HP"
+description = "Bonus maximum HP granted by Aegis Bulwark."
+level = "expert"
+group = "Items"
+
+[[setting]]
+path = "items.item_4.bonus_damage"
+default = 10.0
+min = 0.0
+max = 500.0
+label = "Item 4 bonus damage"
+description = "Bonus attack damage granted by Aegis Bulwark."
+level = "expert"
+group = "Items"
+
+[[setting]]
+path = "items.item_4.bonus_speed"
+default = 0.0
+min = 0.0
+max = 15.0
+label = "Item 4 bonus speed (m/s)"
+description = "Bonus movement speed granted by Aegis Bulwark."
+level = "expert"
+group = "Items"
+
+[[setting]]
+path = "items.item_4.bonus_mana"
+default = 0.0
+min = 0.0
+max = 5000.0
+label = "Item 4 bonus mana"
+description = "Bonus maximum mana granted by Aegis Bulwark."
+level = "expert"
+group = "Items"
+
+[[setting]]
+path = "items.item_4.cdr_pct"
+default = 0.0
+min = 0.0
+max = 0.40
+label = "Item 4 cooldown reduction"
+description = "Cooldown reduction fraction (0..0.40) granted by Aegis Bulwark."
+level = "expert"
+group = "Items"

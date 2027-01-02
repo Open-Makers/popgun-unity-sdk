@@ -54,7 +54,6 @@ pub const STATUS_DEAD: u8 = 1 << 4;
 
 pub const MAX_INVENTORY_SLOTS: usize = 6;
 
-const FOUNTAIN_HEAL_RADIUS: f32 = 8.0;
 const FOUNTAIN_HP_REGEN_PER_SEC: f32 = 120.0;
 const FOUNTAIN_MANA_REGEN_PER_SEC: f32 = 80.0;
 
@@ -259,6 +258,42 @@ impl NavGraph {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AbilityNumbers {
+    pub cooldown_secs: f32,
+    pub cast_time_secs: f32,
+    pub range: f32,
+    pub aoe_radius: f32,
+    pub damage: f32,
+    pub mana_cost: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MobaAbilitiesConfig {
+    pub q: AbilityNumbers,
+    pub w: AbilityNumbers,
+    pub e: AbilityNumbers,
+    pub r: AbilityNumbers,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ItemNumbers {
+    pub cost: u32,
+    pub bonus_hp: f32,
+    pub bonus_damage: f32,
+    pub bonus_speed: f32,
+    pub bonus_mana: f32,
+    pub cdr_pct: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MobaItemsConfig {
+    pub item_1: ItemNumbers,
+    pub item_2: ItemNumbers,
+    pub item_3: ItemNumbers,
+    pub item_4: ItemNumbers,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MobaConfig {
     pub hero_base_hp: f32,
@@ -286,12 +321,12 @@ pub struct MobaConfig {
     pub tower_cooldown: f32,
     pub tower_vision_radius: f32,
     pub core_hp: f32,
+    pub core_vision_radius: f32,
+    pub fountain_heal_radius: f32,
     pub rematch_delay_secs: f32,
     pub avoidance_radius: f32,
-    #[serde(skip, default = "builtin_abilities")]
-    pub abilities: Vec<AbilitySpec>,
-    #[serde(skip, default = "builtin_items")]
-    pub items: Vec<ItemSpec>,
+    pub abilities: MobaAbilitiesConfig,
+    pub items: MobaItemsConfig,
     #[serde(skip)]
     pub map: Option<Arc<MobaMap>>,
 }
@@ -355,64 +390,113 @@ impl MobaConfig {
         check_positive("tower_cooldown", self.tower_cooldown)?;
         check_positive("tower_vision_radius", self.tower_vision_radius)?;
         check_positive("core_hp", self.core_hp)?;
+        check_positive("core_vision_radius", self.core_vision_radius)?;
+        check_positive("fountain_heal_radius", self.fountain_heal_radius)?;
         check_non_negative("rematch_delay_secs", self.rematch_delay_secs)?;
         check_positive("avoidance_radius", self.avoidance_radius)?;
 
-        if self.abilities.len() > 4 {
-            return Err(format!(
-                "abilities: at most 4 entries (got {})",
-                self.abilities.len()
-            ));
-        }
-        for (i, ab) in self.abilities.iter().enumerate() {
-            check_positive(&format!("abilities[{i}].cooldown_secs"), ab.cooldown_secs)?;
-            check_non_negative(&format!("abilities[{i}].cast_time_secs"), ab.cast_time_secs)?;
-            check_positive(&format!("abilities[{i}].range"), ab.range)?;
-            check_non_negative(&format!("abilities[{i}].aoe_radius"), ab.aoe_radius)?;
-            check_non_negative(&format!("abilities[{i}].damage"), ab.damage)?;
-            check_non_negative(&format!("abilities[{i}].mana_cost"), ab.mana_cost)?;
-            match ab.status {
-                AbilityStatus::None => {}
-                AbilityStatus::Stun { duration } => {
-                    check_positive(&format!("abilities[{i}].status.duration"), duration)?;
-                }
-                AbilityStatus::Slow { duration, factor } => {
-                    check_positive(&format!("abilities[{i}].status.duration"), duration)?;
-                    if !factor.is_finite() || factor <= 0.0 || factor > 1.0 {
-                        return Err(format!(
-                            "abilities[{i}].status.factor must be in (0, 1] (got {factor})"
-                        ));
-                    }
-                }
-            }
+        for (name, ab) in [
+            ("abilities.q", &self.abilities.q),
+            ("abilities.w", &self.abilities.w),
+            ("abilities.e", &self.abilities.e),
+            ("abilities.r", &self.abilities.r),
+        ] {
+            check_positive(&format!("{name}.cooldown_secs"), ab.cooldown_secs)?;
+            check_non_negative(&format!("{name}.cast_time_secs"), ab.cast_time_secs)?;
+            check_positive(&format!("{name}.range"), ab.range)?;
+            check_non_negative(&format!("{name}.aoe_radius"), ab.aoe_radius)?;
+            check_non_negative(&format!("{name}.damage"), ab.damage)?;
+            check_non_negative(&format!("{name}.mana_cost"), ab.mana_cost)?;
         }
 
-        if self.items.len() > 64 {
-            return Err(format!(
-                "items: at most 64 entries (got {})",
-                self.items.len()
-            ));
-        }
-        let mut seen_ids = std::collections::BTreeSet::new();
-        for (i, item) in self.items.iter().enumerate() {
-            if item.id == 0 {
-                return Err(format!("items[{i}].id must be > 0"));
-            }
-            if !seen_ids.insert(item.id) {
-                return Err(format!("items[{i}].id duplicate id {}", item.id));
-            }
-            check_non_negative(&format!("items[{i}].bonus_hp"), item.bonus_hp)?;
-            check_non_negative(&format!("items[{i}].bonus_damage"), item.bonus_damage)?;
-            check_non_negative(&format!("items[{i}].bonus_speed"), item.bonus_speed)?;
-            check_non_negative(&format!("items[{i}].bonus_mana"), item.bonus_mana)?;
-            if !item.cdr_pct.is_finite() || !(0.0..=1.0).contains(&item.cdr_pct) {
+        for (name, item) in [
+            ("items.item_1", &self.items.item_1),
+            ("items.item_2", &self.items.item_2),
+            ("items.item_3", &self.items.item_3),
+            ("items.item_4", &self.items.item_4),
+        ] {
+            if item.cost == 0 || item.cost > MAX_STARTING_GOLD {
                 return Err(format!(
-                    "items[{i}].cdr_pct must be in 0..=1 (got {})",
+                    "{name}.cost must be in 1..={MAX_STARTING_GOLD} (got {})",
+                    item.cost
+                ));
+            }
+            check_non_negative(&format!("{name}.bonus_hp"), item.bonus_hp)?;
+            check_non_negative(&format!("{name}.bonus_damage"), item.bonus_damage)?;
+            check_non_negative(&format!("{name}.bonus_speed"), item.bonus_speed)?;
+            check_non_negative(&format!("{name}.bonus_mana"), item.bonus_mana)?;
+            if !item.cdr_pct.is_finite() || !(0.0..=0.40).contains(&item.cdr_pct) {
+                return Err(format!(
+                    "{name}.cdr_pct must be in 0..=0.40 (got {})",
                     item.cdr_pct
                 ));
             }
         }
         Ok(())
+    }
+
+    pub fn ability_spec(&self, slot: usize) -> Option<AbilitySpec> {
+        let (name, n, status, effect) = match slot {
+            0 => (
+                "Arcane Bolt",
+                self.abilities.q,
+                AbilityStatus::Slow {
+                    duration: 2.0,
+                    factor: 0.6,
+                },
+                AbilityEffect::Damage,
+            ),
+            1 => (
+                "Shockwave",
+                self.abilities.w,
+                AbilityStatus::Stun { duration: 1.2 },
+                AbilityEffect::Damage,
+            ),
+            2 => (
+                "Phase Step",
+                self.abilities.e,
+                AbilityStatus::None,
+                AbilityEffect::Blink,
+            ),
+            3 => (
+                "Astral Meteor",
+                self.abilities.r,
+                AbilityStatus::Stun { duration: 1.5 },
+                AbilityEffect::Damage,
+            ),
+            _ => return None,
+        };
+        Some(AbilitySpec {
+            name: name.into(),
+            cooldown_secs: n.cooldown_secs,
+            cast_time_secs: n.cast_time_secs,
+            range: n.range,
+            aoe_radius: n.aoe_radius,
+            damage: n.damage,
+            mana_cost: n.mana_cost,
+            status,
+            effect,
+        })
+    }
+
+    pub fn item_spec(&self, id: u16) -> Option<ItemSpec> {
+        let (name, n) = match id {
+            1 => ("Iron Blade", self.items.item_1),
+            2 => ("Swift Boots", self.items.item_2),
+            3 => ("Sapphire Tome", self.items.item_3),
+            4 => ("Aegis Bulwark", self.items.item_4),
+            _ => return None,
+        };
+        Some(ItemSpec {
+            id,
+            name: name.into(),
+            cost: n.cost,
+            bonus_hp: n.bonus_hp,
+            bonus_damage: n.bonus_damage,
+            bonus_speed: n.bonus_speed,
+            bonus_mana: n.bonus_mana,
+            cdr_pct: n.cdr_pct,
+        })
     }
 }
 
@@ -438,103 +522,6 @@ fn check_non_negative(name: &str, v: f32) -> Result<(), String> {
     } else {
         Err(format!("{name} must be finite and >= 0 (got {v})"))
     }
-}
-
-fn builtin_abilities() -> Vec<AbilitySpec> {
-    vec![
-        AbilitySpec {
-            name: "Arcane Bolt".into(),
-            cooldown_secs: 4.0,
-            cast_time_secs: 0.15,
-            range: 14.0,
-            aoe_radius: 3.5,
-            damage: 110.0,
-            mana_cost: 45.0,
-            status: AbilityStatus::Slow {
-                duration: 2.0,
-                factor: 0.6,
-            },
-            effect: AbilityEffect::Damage,
-        },
-        AbilitySpec {
-            name: "Shockwave".into(),
-            cooldown_secs: 10.0,
-            cast_time_secs: 0.25,
-            range: 10.0,
-            aoe_radius: 5.0,
-            damage: 140.0,
-            mana_cost: 80.0,
-            status: AbilityStatus::Stun { duration: 1.2 },
-            effect: AbilityEffect::Damage,
-        },
-        AbilitySpec {
-            name: "Phase Step".into(),
-            cooldown_secs: 12.0,
-            cast_time_secs: 0.05,
-            range: 9.0,
-            aoe_radius: 0.0,
-            damage: 0.0,
-            mana_cost: 60.0,
-            status: AbilityStatus::None,
-            effect: AbilityEffect::Blink,
-        },
-        AbilitySpec {
-            name: "Astral Meteor".into(),
-            cooldown_secs: 35.0,
-            cast_time_secs: 0.45,
-            range: 16.0,
-            aoe_radius: 6.5,
-            damage: 280.0,
-            mana_cost: 120.0,
-            status: AbilityStatus::Stun { duration: 1.5 },
-            effect: AbilityEffect::Damage,
-        },
-    ]
-}
-
-fn builtin_items() -> Vec<ItemSpec> {
-    vec![
-        ItemSpec {
-            id: 1,
-            name: "Iron Blade".into(),
-            cost: 350,
-            bonus_hp: 0.0,
-            bonus_damage: 20.0,
-            bonus_speed: 0.0,
-            bonus_mana: 0.0,
-            cdr_pct: 0.0,
-        },
-        ItemSpec {
-            id: 2,
-            name: "Swift Boots".into(),
-            cost: 300,
-            bonus_hp: 50.0,
-            bonus_damage: 0.0,
-            bonus_speed: 1.2,
-            bonus_mana: 0.0,
-            cdr_pct: 0.0,
-        },
-        ItemSpec {
-            id: 3,
-            name: "Sapphire Tome".into(),
-            cost: 400,
-            bonus_hp: 0.0,
-            bonus_damage: 0.0,
-            bonus_speed: 0.0,
-            bonus_mana: 150.0,
-            cdr_pct: 0.15,
-        },
-        ItemSpec {
-            id: 4,
-            name: "Aegis Bulwark".into(),
-            cost: 450,
-            bonus_hp: 220.0,
-            bonus_damage: 10.0,
-            bonus_speed: 0.0,
-            bonus_mana: 0.0,
-            cdr_pct: 0.0,
-        },
-    ]
 }
 
 #[repr(u8)]
@@ -905,7 +892,7 @@ impl GameRules for MobaRules {
                 }
                 MobaCommand::CastAbility { slot, x_dm, z_dm } => {
                     let idx = slot as usize;
-                    if let Some(spec) = cfg.abilities.get(idx)
+                    if let Some(spec) = cfg.ability_spec(idx)
                         && unit.stun_timer <= 0.0
                         && unit.pending_cast.is_none()
                         && unit.ability_cooldowns[idx] <= 0.0
@@ -927,7 +914,7 @@ impl GameRules for MobaRules {
                             let total_cdr: f32 = unit
                                 .items
                                 .iter()
-                                .filter_map(|&item_id| cfg.items.iter().find(|it| it.id == item_id))
+                                .filter_map(|&item_id| cfg.item_spec(item_id))
                                 .map(|it| it.cdr_pct)
                                 .sum::<f32>()
                                 .clamp(0.0, 0.40);
@@ -946,7 +933,7 @@ impl GameRules for MobaRules {
                 }
                 MobaCommand::BuyItem { item_id } => {
                     if unit.items.len() < MAX_INVENTORY_SLOTS
-                        && let Some(item) = cfg.items.iter().find(|i| i.id == item_id)
+                        && let Some(item) = cfg.item_spec(item_id)
                         && unit.gold >= item.cost
                     {
                         unit.gold -= item.cost;
@@ -1026,7 +1013,7 @@ impl GameRules for MobaRules {
                 *cd = (*cd - dt).max(0.0);
             }
             if u.kind == UnitKind::Hero {
-                let in_fountain = pos.distance(map.base_pos(u.team)) <= FOUNTAIN_HEAL_RADIUS;
+                let in_fountain = pos.distance(map.base_pos(u.team)) <= cfg.fountain_heal_radius;
                 let mana_regen = if in_fountain {
                     cfg.hero_mana_regen + FOUNTAIN_MANA_REGEN_PER_SEC
                 } else {
@@ -1164,7 +1151,7 @@ impl GameRules for MobaRules {
 
         // 5. Resolve completed ability casts (Blink or AoE Damage).
         for (caster, caster_team, slot, target) in completed_casts {
-            let Some(spec) = cfg.abilities.get(slot as usize) else {
+            let Some(spec) = cfg.ability_spec(slot as usize) else {
                 continue;
             };
             let Some(&caster_ent) = st.players.get(&caster) else {
@@ -1471,7 +1458,7 @@ fn spawn_structures(st: &mut MobaState, world: &mut World, cfg: &MobaConfig, map
                 attack_damage: 0.0,
                 attack_range: 0.0,
                 attack_cooldown: 0.0,
-                vision_radius: 18.0,
+                vision_radius: cfg.core_vision_radius,
                 level: 1,
                 xp: 0,
                 gold: 0,
@@ -2332,15 +2319,22 @@ mod tests {
         assert!(MobaConfig::test_fixture().validate().is_ok());
 
         let mut cfg = MobaConfig::test_fixture();
-        let extra = cfg.abilities[0].clone();
-        cfg.abilities.push(extra);
+        cfg.abilities.q.range = 0.0;
         let err = cfg.validate().unwrap_err();
-        assert!(err.contains("abilities"), "unexpected err: {err}");
+        assert!(err.contains("abilities.q.range"), "unexpected err: {err}");
 
         let mut cfg = MobaConfig::test_fixture();
-        cfg.items[1].id = cfg.items[0].id;
+        cfg.items.item_1.cost = 0;
         let err = cfg.validate().unwrap_err();
-        assert!(err.contains("items[1].id"), "unexpected err: {err}");
+        assert!(err.contains("items.item_1.cost"), "unexpected err: {err}");
+
+        let mut cfg = MobaConfig::test_fixture();
+        cfg.items.item_3.cdr_pct = 0.5;
+        let err = cfg.validate().unwrap_err();
+        assert!(
+            err.contains("items.item_3.cdr_pct"),
+            "unexpected err: {err}"
+        );
     }
 
     #[test]
@@ -2490,6 +2484,71 @@ mod tests {
                 "rematch_delay_secs",
             ]
         );
+
+        // Verify all keys read by MobaArenaServerRules.cpp and sdk-ffi bot_moba.rs exist.
+        const CLIENT_AND_BOT_KEYS: &[&str] = &[
+            "hero_base_hp",
+            "hero_base_mana",
+            "hero_mana_regen",
+            "hero_base_speed",
+            "hero_base_damage",
+            "hero_attack_range",
+            "hero_vision_radius",
+            "minion_hp",
+            "minion_vision_radius",
+            "tower_hp",
+            "tower_range",
+            "tower_vision_radius",
+            "core_hp",
+            "core_vision_radius",
+            "fountain_heal_radius",
+            "abilities.q.cooldown_secs",
+            "abilities.q.range",
+            "abilities.q.aoe_radius",
+            "abilities.q.mana_cost",
+            "abilities.w.cooldown_secs",
+            "abilities.w.range",
+            "abilities.w.aoe_radius",
+            "abilities.w.mana_cost",
+            "abilities.e.cooldown_secs",
+            "abilities.e.range",
+            "abilities.e.aoe_radius",
+            "abilities.e.mana_cost",
+            "abilities.r.cooldown_secs",
+            "abilities.r.range",
+            "abilities.r.aoe_radius",
+            "abilities.r.mana_cost",
+            "items.item_1.cost",
+            "items.item_1.bonus_hp",
+            "items.item_1.bonus_damage",
+            "items.item_1.bonus_speed",
+            "items.item_1.bonus_mana",
+            "items.item_1.cdr_pct",
+            "items.item_2.cost",
+            "items.item_2.bonus_hp",
+            "items.item_2.bonus_damage",
+            "items.item_2.bonus_speed",
+            "items.item_2.bonus_mana",
+            "items.item_2.cdr_pct",
+            "items.item_3.cost",
+            "items.item_3.bonus_hp",
+            "items.item_3.bonus_damage",
+            "items.item_3.bonus_speed",
+            "items.item_3.bonus_mana",
+            "items.item_3.cdr_pct",
+            "items.item_4.cost",
+            "items.item_4.bonus_hp",
+            "items.item_4.bonus_damage",
+            "items.item_4.bonus_speed",
+            "items.item_4.bonus_mana",
+            "items.item_4.cdr_pct",
+        ];
+        for key in CLIENT_AND_BOT_KEYS {
+            assert!(
+                setting_paths.contains(*key),
+                "MOBA client/bot key '{key}' missing from settings.toml"
+            );
+        }
     }
 
     #[test]

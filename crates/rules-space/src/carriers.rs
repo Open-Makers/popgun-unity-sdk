@@ -44,8 +44,6 @@ pub const GRAZE_DEPTH: f32 = 3.0;
 /// Extra clearance after an ejection from inside a box.
 const SEPARATION_MARGIN: f32 = 0.05;
 const MAX_SEPARATION_PASSES: usize = 8;
-/// Vertical offset above hangar floor top (`DEFAULT_SHIP_RADIUS + 0.25 m`).
-pub const PAD_HEIGHT_ABOVE_FLOOR: f32 = 4.25;
 /// Maximum distance from a team's bay mouth within which an exterior dock request is accepted.
 pub const EXTERIOR_DOCK_RANGE: f32 = 600.0;
 
@@ -1152,9 +1150,10 @@ mod tests {
                 let hit_pos = pad.lerp(down_end, floor_hit.t);
                 let local_hit_z = data.to_local(hit_pos).z;
                 let pad_local_z = data.to_local(pad).z;
+                let pad_height = m.pad_height_above_floor();
                 assert!(
-                    ((pad_local_z - local_hit_z) - PAD_HEIGHT_ABOVE_FLOOR).abs() < 0.1,
-                    "team {team} pad {pid} height above floor {} != {PAD_HEIGHT_ABOVE_FLOOR}",
+                    ((pad_local_z - local_hit_z) - pad_height).abs() < 0.1,
+                    "team {team} pad {pid} height above floor {} != {pad_height}",
                     pad_local_z - local_hit_z
                 );
                 if hull == Hull::Aurora {

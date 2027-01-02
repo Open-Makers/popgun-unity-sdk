@@ -241,6 +241,36 @@ min = 0
 max = 32
 
 [[setting]]
+path = "assault.gimbal_max_rad"
+default = 0.45378563
+label = "Max primary-fire gimbal (rad)"
+description = "Maximum primary-fire gimbal half-angle from the ship nose in radians (26 deg = 24 deg client + 2 deg server tolerance)."
+level = "expert"
+group = "Weapons"
+min = 0.01
+max = 1.5707964
+
+[[setting]]
+path = "assault.laser_ship_radius"
+default = 6.0
+label = "Laser ship hit radius (m)"
+description = "Hitscan laser hit sphere radius in metres for fighters and bombers."
+level = "expert"
+group = "Weapons"
+min = 0.5
+max = 250.0
+
+[[setting]]
+path = "assault.subsystem_hull_graze_m"
+default = 4.0
+label = "Subsystem hull graze (m)"
+description = "Grazing tolerance in metres so shots hitting an outer carrier subsystem sphere are not occluded by the host hull plate beneath its mount."
+level = "expert"
+group = "Weapons"
+min = 0.0
+max = 50.0
+
+[[setting]]
 path = "laser_damage"
 default = 25.0
 label = "Laser damage"

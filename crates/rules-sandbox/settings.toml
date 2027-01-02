@@ -129,3 +129,13 @@ label = "Max chunks per tick"
 description = "Maximum number of unseen chunk snapshots enqueued per player on a single simulation tick."
 level = "expert"
 group = "World"
+
+[[setting]]
+path = "player_height"
+default = 1.8
+min = 0.5
+max = 2.0
+label = "Player height (m)"
+description = "Vertical collision capsule height in metres used for ceiling, doorway, and block overlap checks."
+level = "expert"
+group = "Player"
