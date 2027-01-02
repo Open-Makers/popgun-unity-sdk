@@ -259,6 +259,12 @@ namespace Popgun.Sdk
             out float outYawRad);
 
         [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern byte popgun_space_carrier_roll(
+            IntPtr client,
+            byte team,
+            out float outRollRad);
+
+        [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
         public static extern byte popgun_space_is_in_resupply_zone(IntPtr client, byte team, float x, float y, float z);
 
         [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]

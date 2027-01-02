@@ -316,6 +316,17 @@ namespace Popgun.Sdk
             return NativeBindings.popgun_space_carrier_pose(_handle, team, outOriginXyz, out outYawRad);
         }
 
+        public byte TryGetCarrierRoll(byte team, out float outRollRad)
+        {
+            outRollRad = 0f;
+            if (_handle == IntPtr.Zero)
+            {
+                return NativeBindings.SpaceNoMap;
+            }
+
+            return NativeBindings.popgun_space_carrier_roll(_handle, team, out outRollRad);
+        }
+
         public byte IsInResupplyZone(byte team, float x, float y, float z)
         {
             if (_handle == IntPtr.Zero)

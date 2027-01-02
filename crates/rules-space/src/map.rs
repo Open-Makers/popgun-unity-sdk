@@ -12,7 +12,6 @@ use crate::carriers::{
     EXTERIOR_DOCK_RANGE, ExteriorDockPlan, Hull, HullContact, HullData, LocalBox,
     OUTER_ANCHOR_COUNT, Profile, SUBSYSTEM_ANCHOR_COUNT, bridge_boxes_with_params, flip_y,
     hull_body_with_spine, hull_sphere, quantise, separate_hull_pair, sweep_hull_data, tapered,
-    ue_to_server,
 };
 use crate::{DEFAULT_SHIP_RADIUS, MAX_MAP_RANGE, MAX_OBSTACLES, Obstacle, sphere_sweep_hit};
 
@@ -156,6 +155,7 @@ struct RawSubsystems {
     deck_columns: Vec<[f32; 2]>,
     ventral_columns: Vec<[f32; 2]>,
     flank_turrets: Vec<[f32; 3]>,
+    flank_turret_lifts: Vec<f32>,
     stern_turrets: Vec<[f32; 3]>,
     engines: Vec<[f32; 3]>,
     core_local: [f32; 3],
@@ -188,6 +188,7 @@ struct RawAuroraCarrier {
     origin: [f32; 3],
     yaw_cos: f32,
     yaw_sin: f32,
+    roll_deg: f32,
     bridge_shift: [f64; 2],
     launch_local_dir: [f32; 3],
     recesses: Vec<[f64; 2]>,
@@ -215,6 +216,7 @@ struct RawBastionCarrier {
     origin: [f32; 3],
     yaw_cos: f32,
     yaw_sin: f32,
+    roll_deg: f32,
     bridge_shift: [f64; 2],
     launch_local_dir: [f32; 3],
     bay_x: [f64; 2],
@@ -357,14 +359,6 @@ fn check_range_f32(name: &str, r: [f32; 2]) -> Result<(), String> {
     Ok(())
 }
 
-fn local_to_server(origin: [f32; 3], cos: f32, sin: f32, local: [f32; 3]) -> Vec3 {
-    ue_to_server([
-        origin[0] + local[0] * cos - local[1] * sin,
-        origin[1] + local[0] * sin + local[1] * cos,
-        origin[2] + local[2],
-    ])
-}
-
 fn validate_raw_profile(prefix: &str, p: &RawProfile) -> Result<(), String> {
     if p.stations.len() < 2 {
         return Err(format!("{prefix}.stations must have at least 2 stations"));
@@ -470,6 +464,12 @@ fn validate_raw_subsystems(prefix: &str, s: &RawSubsystems) -> Result<(), String
             s.flank_turrets.len()
         ));
     }
+    if s.flank_turret_lifts.len() != EXPECTED_FLANK_TURRETS {
+        return Err(format!(
+            "{prefix}.flank_turret_lifts must have {EXPECTED_FLANK_TURRETS} entries (got {})",
+            s.flank_turret_lifts.len()
+        ));
+    }
     if s.stern_turrets.len() != EXPECTED_STERN_TURRETS {
         return Err(format!(
             "{prefix}.stern_turrets must have {EXPECTED_STERN_TURRETS} entries (got {})",
@@ -502,6 +502,14 @@ fn validate_raw_subsystems(prefix: &str, s: &RawSubsystems) -> Result<(), String
             check_finite_f32(&format!("{prefix}.flank_turrets[{i}][{j}]"), c)?;
         }
     }
+    for (i, &lift) in s.flank_turret_lifts.iter().enumerate() {
+        check_finite_f32(&format!("{prefix}.flank_turret_lifts[{i}]"), lift)?;
+        if lift < 0.0 {
+            return Err(format!(
+                "{prefix}.flank_turret_lifts[{i}] must be >= 0 (got {lift})"
+            ));
+        }
+    }
     for (i, v) in s.stern_turrets.iter().enumerate() {
         for (j, &c) in v.iter().enumerate() {
             check_finite_f32(&format!("{prefix}.stern_turrets[{i}][{j}]"), c)?;
@@ -525,6 +533,39 @@ fn validate_yaw(prefix: &str, cos: f32, sin: f32) -> Result<(), String> {
     if (norm2 - 1.0).abs() > 1e-3 {
         return Err(format!(
             "{prefix}.yaw_cos/yaw_sin must be unit-length (cos^2 + sin^2 = {norm2})"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_roll_deg(prefix: &str, roll_deg: f32) -> Result<(), String> {
+    check_finite_f32(&format!("{prefix}.roll_deg"), roll_deg)?;
+    if !(-180.0..=180.0).contains(&roll_deg) {
+        return Err(format!(
+            "{prefix}.roll_deg must be in [-180, 180] (got {roll_deg})"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_roll_rad(
+    prefix: &str,
+    roll_rad: f32,
+    roll_cos: f32,
+    roll_sin: f32,
+) -> Result<(), String> {
+    check_finite_f32(&format!("{prefix}.roll_rad"), roll_rad)?;
+    check_finite_f32(&format!("{prefix}.roll_cos"), roll_cos)?;
+    check_finite_f32(&format!("{prefix}.roll_sin"), roll_sin)?;
+    if !(-std::f32::consts::PI..=std::f32::consts::PI).contains(&roll_rad) {
+        return Err(format!(
+            "{prefix}.roll_rad must be in [-PI, PI] (got {roll_rad})"
+        ));
+    }
+    let norm2 = roll_cos * roll_cos + roll_sin * roll_sin;
+    if (norm2 - 1.0).abs() > 1e-3 {
+        return Err(format!(
+            "{prefix}.roll_cos/roll_sin must be unit-length (cos^2 + sin^2 = {norm2})"
         ));
     }
     Ok(())
@@ -701,21 +742,15 @@ fn build_bastion_boxes(
     (boxes, floor_and_ceil)
 }
 
-fn push_sphere_chain(
-    out: &mut Vec<Obstacle>,
-    origin: [f32; 3],
-    cos: f32,
-    sin: f32,
-    chain: &RawSphereChain,
-) {
+fn push_sphere_chain(out: &mut Vec<Obstacle>, hull: &HullData, chain: &RawSphereChain) {
     for x in (-chain.x_max..=chain.x_max).step_by(chain.x_step) {
         for &y in &chain.rows_y {
-            let center = local_to_server(origin, cos, sin, [x as f32, y, chain.local_z]);
+            let center = hull.to_server(Vec3::new(x as f32, y, chain.local_z));
             out.push(hull_sphere(center, chain.radius));
         }
     }
     for &[x, radius] in &chain.caps {
-        let center = local_to_server(origin, cos, sin, [x, 0.0, chain.local_z]);
+        let center = hull.to_server(Vec3::new(x, 0.0, chain.local_z));
         out.push(hull_sphere(center, radius));
     }
 }
@@ -741,20 +776,20 @@ fn build_subsystem_anchors(
     let up = data.dir_to_server(Vec3::Z);
     let down = data.dir_to_server(-Vec3::Z);
     let aft = data.dir_to_server(-Vec3::X);
-    let flank_anchor = |[x, side, z]: [f32; 3]| {
+    let flank_anchor = |[x, side, z]: [f32; 3], extra_lift: f32| {
         let (outer, inner) = (3000.0 * side, 0.0);
         let from = data.to_server(Vec3::new(x, outer, z));
         let to = data.to_server(Vec3::new(x, inner, z));
         let surface = raycast_pair(hulls, from, to).map_or(0.0, |c| outer + (inner - outer) * c.t);
         let normal = data.dir_to_server(Vec3::new(0.0, side, 0.0));
         (
-            data.to_server(Vec3::new(x, surface + side * anchor_lift, z)),
+            data.to_server(Vec3::new(x, surface + side * (anchor_lift + extra_lift), z)),
             normal,
         )
     };
     let shields = [
-        flank_anchor(sub.shield_flanks[0]),
-        flank_anchor(sub.shield_flanks[1]),
+        flank_anchor(sub.shield_flanks[0], 0.0),
+        flank_anchor(sub.shield_flanks[1], 0.0),
     ];
     let deck_anchor = |[x, y]: [f32; 2]| {
         let (top, bottom) = (3000.0, -3000.0);
@@ -781,10 +816,10 @@ fn build_subsystem_anchors(
         ventral_anchor(sub.ventral_columns[1]),
     ];
     let flanks = [
-        flank_anchor(sub.flank_turrets[0]),
-        flank_anchor(sub.flank_turrets[1]),
-        flank_anchor(sub.flank_turrets[2]),
-        flank_anchor(sub.flank_turrets[3]),
+        flank_anchor(sub.flank_turrets[0], sub.flank_turret_lifts[0]),
+        flank_anchor(sub.flank_turrets[1], sub.flank_turret_lifts[1]),
+        flank_anchor(sub.flank_turrets[2], sub.flank_turret_lifts[2]),
+        flank_anchor(sub.flank_turrets[3], sub.flank_turret_lifts[3]),
     ];
     let stern = [
         (data.to_server(Vec3::from(sub.stern_turrets[0])), aft),
@@ -824,6 +859,7 @@ fn compute_content_hash(map: &SpaceMap) -> u64 {
         }
         h.write_f32(hull.cos);
         h.write_f32(hull.sin);
+        h.write_f32(hull.roll_rad);
         h.write_u32(hull.boxes.len() as u32);
         for b in &hull.boxes {
             for &c in b {
@@ -1067,6 +1103,7 @@ impl SpaceMap {
         // Validate Aurora raw parameters.
         validate_origin("carriers.aurora", aurora.origin)?;
         validate_yaw("carriers.aurora", aurora.yaw_cos, aurora.yaw_sin)?;
+        validate_roll_deg("carriers.aurora", aurora.roll_deg)?;
         validate_launch_dir("carriers.aurora", aurora.launch_local_dir)?;
         check_finite_f64("carriers.aurora.bridge_shift[0]", aurora.bridge_shift[0])?;
         check_finite_f64("carriers.aurora.bridge_shift[1]", aurora.bridge_shift[1])?;
@@ -1164,6 +1201,7 @@ impl SpaceMap {
         // Validate Bastion raw parameters.
         validate_origin("carriers.bastion", bastion.origin)?;
         validate_yaw("carriers.bastion", bastion.yaw_cos, bastion.yaw_sin)?;
+        validate_roll_deg("carriers.bastion", bastion.roll_deg)?;
         validate_launch_dir("carriers.bastion", bastion.launch_local_dir)?;
         check_finite_f64("carriers.bastion.bridge_shift[0]", bastion.bridge_shift[0])?;
         check_finite_f64("carriers.bastion.bridge_shift[1]", bastion.bridge_shift[1])?;
@@ -1265,59 +1303,35 @@ impl SpaceMap {
                 aurora.origin,
                 aurora.yaw_cos,
                 aurora.yaw_sin,
+                aurora.roll_deg.to_radians(),
                 aurora_raw_boxes,
             ),
             HullData::new(
                 bastion.origin,
                 bastion.yaw_cos,
                 bastion.yaw_sin,
+                bastion.roll_deg.to_radians(),
                 bastion_raw_boxes,
             ),
         ];
 
         // Build derived obstacles (asteroids, then Aurora sphere chain + caps, then Bastion sphere chain + caps).
         let mut obstacles = asteroids.clone();
-        push_sphere_chain(
-            &mut obstacles,
-            aurora.origin,
-            aurora.yaw_cos,
-            aurora.yaw_sin,
-            &aurora.sphere_chain,
-        );
-        push_sphere_chain(
-            &mut obstacles,
-            bastion.origin,
-            bastion.yaw_cos,
-            bastion.yaw_sin,
-            &bastion.sphere_chain,
-        );
+        push_sphere_chain(&mut obstacles, &hulls[0], &aurora.sphere_chain);
+        push_sphere_chain(&mut obstacles, &hulls[1], &bastion.sphere_chain);
 
-        let aurora_launch =
-            (local_to_server(
-                aurora.origin,
-                aurora.yaw_cos,
-                aurora.yaw_sin,
-                aurora.launch_local_dir,
-            ) - local_to_server(aurora.origin, aurora.yaw_cos, aurora.yaw_sin, [0.0; 3]))
+        let aurora_launch = hulls[0]
+            .dir_to_server(Vec3::from(aurora.launch_local_dir))
             .normalize()
             .to_array();
-        let bastion_launch =
-            (local_to_server(
-                bastion.origin,
-                bastion.yaw_cos,
-                bastion.yaw_sin,
-                bastion.launch_local_dir,
-            ) - local_to_server(bastion.origin, bastion.yaw_cos, bastion.yaw_sin, [0.0; 3]))
+        let bastion_launch = hulls[1]
+            .dir_to_server(Vec3::from(bastion.launch_local_dir))
             .normalize()
             .to_array();
 
-        let aurora_clear_x = local_to_server(
-            aurora.origin,
-            aurora.yaw_cos,
-            aurora.yaw_sin,
-            [0.0, aurora.hangar_clear_local_y, 0.0],
-        )
-        .x;
+        let aurora_clear_x = hulls[0]
+            .to_server(Vec3::new(0.0, aurora.hangar_clear_local_y, 0.0))
+            .x;
 
         let aurora_zones = AuroraZones {
             hangar_bays_x: [aurora.hangar_bays_x[0], aurora.hangar_bays_x[1]],
@@ -1439,6 +1453,12 @@ impl SpaceMap {
             }
             validate_origin(&format!("hulls[{hi}]"), hull.origin)?;
             validate_yaw(&format!("hulls[{hi}]"), hull.cos, hull.sin)?;
+            validate_roll_rad(
+                &format!("hulls[{hi}]"),
+                hull.roll_rad,
+                hull.roll_cos,
+                hull.roll_sin,
+            )?;
             for (bi, b) in hull.boxes.iter().enumerate() {
                 for (ci, &v) in b.iter().enumerate() {
                     check_finite_f32(&format!("hulls[{hi}].boxes[{bi}][{ci}]"), v)?;
@@ -1479,13 +1499,11 @@ impl SpaceMap {
     }
 
     pub(crate) fn aurora_to_server(&self, local: [f32; 3]) -> Vec3 {
-        let h = &self.hulls[0];
-        local_to_server(h.origin, h.cos, h.sin, local)
+        self.hulls[0].to_server(Vec3::from(local))
     }
 
     pub(crate) fn bastion_to_server(&self, local: [f32; 3]) -> Vec3 {
-        let h = &self.hulls[1];
-        local_to_server(h.origin, h.cos, h.sin, local)
+        self.hulls[1].to_server(Vec3::from(local))
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1572,6 +1590,11 @@ impl SpaceMap {
     pub fn carrier_yaw_rad(&self, hull: Hull) -> f32 {
         let h = self.hull_data(hull);
         h.sin.atan2(h.cos)
+    }
+
+    #[must_use]
+    pub fn carrier_roll_rad(&self, hull: Hull) -> f32 {
+        self.hull_data(hull).roll_rad
     }
 
     #[must_use]
@@ -1731,6 +1754,7 @@ impl SpaceMap {
     }
 
     #[cfg(test)]
+    #[must_use]
     pub(crate) fn pad_height_above_floor(&self) -> f32 {
         self.pad_height_above_floor
     }
@@ -1954,7 +1978,7 @@ mod tests {
         assert_eq!(lf, crlf);
 
         // Golden hash sentinel (updated only when maps/carriers.toml geometry changes intentionally).
-        const GOLDEN_HASH: u64 = 0x83b7_cf26_33ff_5d3b;
+        const GOLDEN_HASH: u64 = 0x83d9_7b34_0824_1d27;
         assert_eq!(
             lf.content_hash(),
             GOLDEN_HASH,
@@ -2012,6 +2036,83 @@ mod tests {
         assert!(
             err.contains("carriers"),
             "expected carriers count error, got: {err}"
+        );
+    }
+
+    #[test]
+    fn roll_deg_sign_golden_and_validation() {
+        let map = SpaceMap::from_toml(CARRIERS_TOML).expect("parse carriers.toml");
+        assert_eq!(map.carrier_roll_rad(Hull::Aurora), 0.0);
+        let bastion_roll = map.carrier_roll_rad(Hull::Bastion);
+        assert!(
+            (bastion_roll - (-35.0_f32).to_radians()).abs() < 1e-6,
+            "expected Bastion roll -35 deg in rad, got {bastion_roll}"
+        );
+
+        // UE roll sign golden: pre-yaw y' = cr*y + sr*z, z' = -sr*y + cr*z.
+        // At roll = -35 deg, starboard (+Y) tilts up (+Z in UE, +Y in server) by +sin(35 deg)
+        // and dorsal (+Z) tilts port (-Y in UE) with server Y = cos(35 deg).
+        let bh = map.hull_data(Hull::Bastion);
+        let cr = (-35.0_f32).to_radians().cos();
+        let sr = (-35.0_f32).to_radians().sin();
+        let right_srv = bh.dir_to_server(Vec3::Y);
+        let up_srv = bh.dir_to_server(Vec3::Z);
+        let fwd_srv = bh.dir_to_server(Vec3::X);
+        assert!(
+            (right_srv.y - (-sr)).abs() < 1e-5 && right_srv.y > 0.57,
+            "starboard (+Y) must tilt upward for -35 deg UE roll: {right_srv:?}"
+        );
+        assert!(
+            (up_srv.y - cr).abs() < 1e-5,
+            "dorsal (+Z) server Y must equal cos(-35 deg): {up_srv:?}"
+        );
+        assert!(
+            fwd_srv.y.abs() < 1e-5,
+            "forward (+X) must stay horizontal under roll around X: {fwd_srv:?}"
+        );
+        assert!(right_srv.dot(up_srv).abs() < 1e-5);
+        assert!(fwd_srv.dot(up_srv).abs() < 1e-5);
+        assert!(fwd_srv.dot(right_srv).abs() < 1e-5);
+
+        // Forward/inverse round-trip for arbitrary points on both hulls.
+        for hull in [Hull::Aurora, Hull::Bastion] {
+            let h = map.hull_data(hull);
+            for p in [
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(580.0, 312.5, 15.0),
+                Vec3::new(-1383.0, -60.0, 150.0),
+            ] {
+                let rt = h.to_local(h.to_server(p));
+                assert!(
+                    rt.distance(p) < 1e-3,
+                    "{hull:?} to_local(to_server({p:?})) = {rt:?}"
+                );
+            }
+        }
+
+        // Validation rejects out-of-range roll_deg and invalid flank_turret_lifts.
+        let bad_roll = CARRIERS_TOML.replace("roll_deg = -35.0", "roll_deg = -181.0");
+        let err = SpaceMap::from_toml(&bad_roll).unwrap_err();
+        assert!(err.contains("roll_deg"), "expected roll_deg error: {err}");
+
+        let neg_lift = CARRIERS_TOML.replace(
+            "flank_turret_lifts = [5.3, 5.3, 5.3, 5.3]",
+            "flank_turret_lifts = [5.3, -1.0, 5.3, 5.3]",
+        );
+        let err = SpaceMap::from_toml(&neg_lift).unwrap_err();
+        assert!(
+            err.contains("flank_turret_lifts"),
+            "expected flank_turret_lifts error: {err}"
+        );
+
+        let short_lift = CARRIERS_TOML.replace(
+            "flank_turret_lifts = [5.3, 5.3, 5.3, 5.3]",
+            "flank_turret_lifts = [5.3, 5.3]",
+        );
+        let err = SpaceMap::from_toml(&short_lift).unwrap_err();
+        assert!(
+            err.contains("flank_turret_lifts"),
+            "expected flank_turret_lifts len error: {err}"
         );
     }
 }

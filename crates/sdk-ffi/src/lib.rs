@@ -1211,6 +1211,56 @@ pub unsafe extern "C" fn popgun_space_carrier_pose(
     }
 }
 
+/// Writes the carrier hull roll angle (`out_roll_rad`, signed radians in UE convention: `0` for
+/// Aurora, `-35°` in radians for Bastion) for `team` (`1` Aurora, `2` Bastion) from `client`'s
+/// loaded Space map.
+///
+/// Returns 1 on success; returns 0 on bad team, null output pointer, or panic; returns
+/// `POPGUN_SPACE_NO_MAP` (2) when `client` is null, no Space map is loaded on `client`, or without
+/// `genre-space`. Callers must test `== 1` for success.
+///
+/// # Safety
+/// `client` must be null or a valid `PopgunClient` pointer; `out_roll_rad` must be null or valid
+/// for writing 1 `f32`.
+#[cfg(not(target_arch = "wasm32"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn popgun_space_carrier_roll(
+    client: *const PopgunClient,
+    team: u8,
+    out_roll_rad: *mut f32,
+) -> u8 {
+    #[cfg(feature = "genre-space")]
+    {
+        if out_roll_rad.is_null() {
+            return 0;
+        }
+        if client.is_null() {
+            return POPGUN_SPACE_NO_MAP;
+        }
+        catch_unwind(AssertUnwindSafe(|| {
+            let Some(map) = unsafe { &*client }.space_map() else {
+                return POPGUN_SPACE_NO_MAP;
+            };
+            let hull = match team {
+                rules_space::TEAM_AURORA => rules_space::carriers::Hull::Aurora,
+                rules_space::TEAM_BASTION => rules_space::carriers::Hull::Bastion,
+                _ => return 0,
+            };
+            let roll = map.carrier_roll_rad(hull);
+            unsafe {
+                out_roll_rad.write_unaligned(roll);
+            }
+            1
+        }))
+        .unwrap_or(0)
+    }
+    #[cfg(not(feature = "genre-space"))]
+    {
+        let _ = (client, team, out_roll_rad);
+        POPGUN_SPACE_NO_MAP
+    }
+}
+
 /// Returns 1 if `(x, y, z)` (server metres) is within `assault.resupply_range` (from `client`'s
 /// received `[game]` config) of `team`'s carrier rearm point on `client`'s loaded Space map;
 /// returns 0 if outside, on bad team, non-finite input, or panic; returns `POPGUN_SPACE_NO_MAP`
@@ -2110,6 +2160,48 @@ max_ammo = 3
 
             popgun_client_destroy(client);
         }
+    }
+
+    #[test]
+    fn lookup_config_f64_supports_array_indices() {
+        let toml_text = r#"
+[[abilities]]
+range = 14.0
+mana_cost = 45.0
+
+[[abilities]]
+range = 10.0
+mana_cost = 80.0
+
+[[items]]
+id = 1
+cost = 350
+cdr_pct = 0.0
+"#;
+        let table: toml::Table = toml_text.parse().expect("parse toml");
+        assert_eq!(
+            session::lookup_config_f64(&table, "abilities.0.range"),
+            Ok(14.0)
+        );
+        assert_eq!(
+            session::lookup_config_f64(&table, "abilities.1.mana_cost"),
+            Ok(80.0)
+        );
+        assert_eq!(session::lookup_config_f64(&table, "items.0.id"), Ok(1.0));
+        assert_eq!(
+            session::lookup_config_f64(&table, "items.0.cost"),
+            Ok(350.0)
+        );
+        assert_eq!(
+            session::lookup_config_f64(&table, "abilities.2.range"),
+            Err(2)
+        );
+        assert_eq!(
+            session::lookup_config_f64(&table, "abilities.bad.range"),
+            Err(2)
+        );
+        assert_eq!(session::lookup_config_f64(&table, "abilities"), Err(3));
+        assert_eq!(session::lookup_config_f64(&table, "abilities.0"), Err(3));
     }
 
     #[cfg(feature = "genre-space")]

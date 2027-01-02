@@ -1496,22 +1496,29 @@ impl GameRules for SpaceRules {
                                 }
                                 ApproachStage::Descend => {
                                     let pad = ship.dock.pad;
-                                    let horiz =
-                                        Vec3::new(pad.x - prev_pos.x, 0.0, pad.z - prev_pos.z);
+                                    let hull = map.hull_data(map.hull_of_team(ship.team));
+                                    let prev_local = hull.to_local(prev_pos);
+                                    let pad_local = hull.to_local(pad);
+                                    let horiz = Vec3::new(
+                                        pad_local.x - prev_local.x,
+                                        pad_local.y - prev_local.y,
+                                        0.0,
+                                    );
                                     let hdist = horiz.length();
                                     let (np, nv) = if hdist > 0.5 {
                                         let step_dist = (DOCK_APPROACH_SPEED * dt).min(hdist);
                                         let dir = horiz / hdist;
-                                        let np = Vec3::new(
-                                            prev_pos.x + dir.x * step_dist,
-                                            prev_pos.y.max(pad.y),
-                                            prev_pos.z + dir.z * step_dist,
+                                        let next_local = Vec3::new(
+                                            prev_local.x + dir.x * step_dist,
+                                            prev_local.y + dir.y * step_dist,
+                                            prev_local.z.max(pad_local.z),
                                         );
+                                        let np = hull.to_server(next_local);
                                         ship.dock.ticks = ship.dock.ticks.saturating_add(1);
                                         (np, (np - prev_pos) / dt.max(1e-4))
                                     } else {
-                                        let dy = pad.y - prev_pos.y;
-                                        if dy.abs() <= DOCK_APPROACH_DESCENT_SPEED * dt + 0.05 {
+                                        let dz = pad_local.z - prev_local.z;
+                                        if dz.abs() <= DOCK_APPROACH_DESCENT_SPEED * dt + 0.05 {
                                             ship.dock.phase = DockPhase::Landed;
                                             ship.dock.stage = ApproachStage::Descend;
                                             ship.dock.ticks = 0;
@@ -1520,9 +1527,14 @@ impl GameRules for SpaceRules {
                                                 (cfg.max_hull - ship.hull).max(0.0);
                                             (pad, Vec3::ZERO)
                                         } else {
-                                            let step_y = dy.signum()
-                                                * (DOCK_APPROACH_DESCENT_SPEED * dt).min(dy.abs());
-                                            let np = Vec3::new(pad.x, prev_pos.y + step_y, pad.z);
+                                            let step_z = dz.signum()
+                                                * (DOCK_APPROACH_DESCENT_SPEED * dt).min(dz.abs());
+                                            let next_local = Vec3::new(
+                                                pad_local.x,
+                                                pad_local.y,
+                                                prev_local.z + step_z,
+                                            );
+                                            let np = hull.to_server(next_local);
                                             ship.dock.ticks = ship.dock.ticks.saturating_add(1);
                                             (np, (np - prev_pos) / dt.max(1e-4))
                                         }

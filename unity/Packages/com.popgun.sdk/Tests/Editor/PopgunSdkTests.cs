@@ -118,6 +118,7 @@ namespace Popgun.Sdk.Tests
                 Assert.AreEqual(0, client.TryGetCarrierPose(1, null, out _));
                 Assert.AreEqual(0, client.TryGetCarrierPose(1, new float[2], out _));
                 Assert.AreEqual(NativeBindings.SpaceNoMap, client.TryGetCarrierPose(1, new float[3], out _));
+                Assert.AreEqual(NativeBindings.SpaceNoMap, client.TryGetCarrierRoll(1, out _));
             }
             finally
             {

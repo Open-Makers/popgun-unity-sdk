@@ -714,17 +714,22 @@ impl Session {
 }
 
 /// Resolves a dotted TOML path to an `f64`.
-/// Returns `Err(2)` if any segment is missing or an intermediate segment is not a table,
+/// Supports table keys and 0-based array indices (e.g. `"abilities.0.range"`).
+/// Returns `Err(2)` if any segment is missing, out of bounds, or traverses a non-container,
 /// and `Err(3)` if the leaf value is not float/integer/bool.
 pub(crate) fn lookup_config_f64(table: &toml::Table, key: &str) -> Result<f64, u8> {
     let mut parts = key.split('.');
     let first = parts.next().ok_or(2u8)?;
     let mut cur = table.get(first).ok_or(2u8)?;
     for seg in parts {
-        let Some(sub) = cur.as_table() else {
-            return Err(2);
+        cur = match cur {
+            toml::Value::Table(sub) => sub.get(seg).ok_or(2u8)?,
+            toml::Value::Array(arr) => {
+                let idx: usize = seg.parse().map_err(|_| 2u8)?;
+                arr.get(idx).ok_or(2u8)?
+            }
+            _ => return Err(2),
         };
-        cur = sub.get(seg).ok_or(2u8)?;
     }
     match cur {
         toml::Value::Float(v) => Ok(*v),

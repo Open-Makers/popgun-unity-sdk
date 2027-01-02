@@ -1471,9 +1471,10 @@ mod tests {
                 if matches!(ship.kind, KIND_CARRIER_ENGINE | KIND_SHIELD_GEN) {
                     let fields = wire(id);
                     let rep_dir = Vec3::new(fields.yaw.cos(), 0.0, fields.yaw.sin());
+                    let horiz_outward = Vec3::new(outward.x, 0.0, outward.z).normalize();
                     assert!(
-                        rep_dir.dot(outward) > 0.999,
-                        "team {team} kind {} yaw {} did not replicate outward {outward:?}",
+                        rep_dir.dot(horiz_outward) > 0.999,
+                        "team {team} kind {} yaw {} did not replicate horizontal outward {horiz_outward:?}",
                         ship.kind,
                         fields.yaw
                     );
@@ -2046,6 +2047,10 @@ mod tests {
     #[test]
     fn flak_requires_per_turret_range_hemisphere_hull_los_and_jinking_evades_bolts() {
         let mut sim = duel();
+        let map = SpaceMap::test_fixture();
+        let bastion_up = map
+            .hull_data(carriers::Hull::Bastion)
+            .dir_to_server(Vec3::Z);
         let turrets: Vec<PlayerId> = subsystems(&sim, TEAM_BASTION)
             .into_iter()
             .filter(|&id| kind_of(&sim, id) == KIND_CARRIER_TURRET)
@@ -2054,12 +2059,12 @@ mod tests {
         let dorsal: Vec<PlayerId> = turrets
             .iter()
             .copied()
-            .filter(|&id| sim.state.ships[&id].aim_dir.y > 0.5)
+            .filter(|&id| sim.state.ships[&id].aim_dir.dot(bastion_up) > 0.5)
             .collect();
         let ventral: Vec<PlayerId> = turrets
             .iter()
             .copied()
-            .filter(|&id| sim.state.ships[&id].aim_dir.y < -0.5)
+            .filter(|&id| sim.state.ships[&id].aim_dir.dot(bastion_up) < -0.5)
             .collect();
         assert_eq!(dorsal.len(), 4);
         assert_eq!(ventral.len(), 2);
@@ -2087,7 +2092,7 @@ mod tests {
 
         // 1. Ventral below keel is now covered by the 2 ventral turrets.
         let v_mid = (pos_of(&sim, ventral[0]) + pos_of(&sim, ventral[1])) * 0.5;
-        let ventral_pos = v_mid - Vec3::Y * 320.0;
+        let ventral_pos = v_mid - bastion_up * 320.0;
         place(&mut sim, ALICE, ventral_pos);
         let ventral_hits = count_hits(&mut sim, 120, Box::new(|_| SpaceInput::default()));
         assert!(
@@ -2111,7 +2116,7 @@ mod tests {
 
         // 3. Straight-flying fighter at range gets hit; hard-jinking fighter takes far fewer hits.
         let d_mid = (pos_of(&sim, dorsal[0]) + pos_of(&sim, dorsal[1])) * 0.5;
-        let start_pos = d_mid + Vec3::Y * 520.0 - Vec3::X * 260.0;
+        let start_pos = d_mid + bastion_up * 520.0 - Vec3::X * 260.0;
 
         let mut straight_sim = duel();
         place(&mut straight_sim, ALICE, start_pos);

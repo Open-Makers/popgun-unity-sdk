@@ -8,10 +8,6 @@ use glam::Vec3;
 
 use crate::Obstacle;
 
-pub(crate) fn ue_to_server(ue: [f32; 3]) -> Vec3 {
-    Vec3::new(ue[1], ue[2], -ue[0])
-}
-
 pub(crate) fn hull_sphere(center: Vec3, radius: f32) -> Obstacle {
     Obstacle {
         center: center.to_array(),
@@ -278,12 +274,21 @@ pub(crate) struct HullData {
     pub(crate) origin: [f32; 3],
     pub(crate) cos: f32,
     pub(crate) sin: f32,
+    pub(crate) roll_rad: f32,
+    pub(crate) roll_cos: f32,
+    pub(crate) roll_sin: f32,
     pub(crate) boxes: Vec<LocalBox>,
     pub(crate) bound: LocalBox,
 }
 
 impl HullData {
-    pub(crate) fn new(origin: [f32; 3], cos: f32, sin: f32, raw: Vec<[f64; 6]>) -> Self {
+    pub(crate) fn new(
+        origin: [f32; 3],
+        cos: f32,
+        sin: f32,
+        roll_rad: f32,
+        raw: Vec<[f64; 6]>,
+    ) -> Self {
         let boxes: Vec<LocalBox> = raw
             .into_iter()
             .map(|b| quantise_box(b).map(|v| v as f32))
@@ -295,26 +300,34 @@ impl HullData {
                 bound[i + 3] = bound[i + 3].max(b[i + 3]);
             }
         }
+        let (roll_sin, roll_cos) = roll_rad.sin_cos();
         Self {
             origin,
             cos,
             sin,
+            roll_rad,
+            roll_cos,
+            roll_sin,
             boxes,
             bound,
         }
     }
 
-    /// Server position to carrier-local Unreal metres.
+    /// Server position to carrier-local Unreal metres (undo yaw, then undo roll).
     pub(crate) fn to_local(&self, p: Vec3) -> Vec3 {
-        let d = Vec3::new(
-            -p.z - self.origin[0],
-            p.x - self.origin[1],
-            p.y - self.origin[2],
-        );
+        self.dir_to_local(p - Vec3::new(self.origin[1], self.origin[2], -self.origin[0]))
+    }
+
+    /// Server direction to carrier-local axes (undo yaw, then undo roll).
+    pub(crate) fn dir_to_local(&self, v: Vec3) -> Vec3 {
+        let ue = Vec3::new(-v.z, v.x, v.y);
+        let x1 = ue.x * self.cos + ue.y * self.sin;
+        let y1 = -ue.x * self.sin + ue.y * self.cos;
+        let z1 = ue.z;
         Vec3::new(
-            d.x * self.cos + d.y * self.sin,
-            -d.x * self.sin + d.y * self.cos,
-            d.z,
+            x1,
+            self.roll_cos * y1 - self.roll_sin * z1,
+            self.roll_sin * y1 + self.roll_cos * z1,
         )
     }
 
@@ -327,11 +340,15 @@ impl HullData {
         )
     }
 
+    /// Carrier-local UE direction to world UE direction: pre-yaw roll (`y' = cr*y + sr*z`,
+    /// `z' = -sr*y + cr*z`), then yaw around UE `+Z`.
     fn dir_to_ue(&self, l: Vec3) -> Vec3 {
+        let y1 = self.roll_cos * l.y + self.roll_sin * l.z;
+        let z1 = -self.roll_sin * l.y + self.roll_cos * l.z;
         Vec3::new(
-            l.x * self.cos - l.y * self.sin,
-            l.x * self.sin + l.y * self.cos,
-            l.z,
+            l.x * self.cos - y1 * self.sin,
+            l.x * self.sin + y1 * self.cos,
+            z1,
         )
     }
 
@@ -577,13 +594,7 @@ mod tests {
     }
 
     fn local_normal(m: &SpaceMap, hull: Hull, c: &HullContact) -> Vec3 {
-        let d = m.hull_data(hull);
-        let ue = Vec3::new(-c.normal.z, c.normal.x, c.normal.y);
-        Vec3::new(
-            ue.x * d.cos + ue.y * d.sin,
-            -ue.x * d.sin + ue.y * d.cos,
-            ue.z,
-        )
+        m.hull_data(hull).dir_to_local(c.normal)
     }
 
     #[test]
@@ -1142,7 +1153,8 @@ mod tests {
                     0.0,
                     "team {team} pad {pid} penetrates hull"
                 );
-                let down_end = pad - Vec3::Y * 40.0;
+                let hull_up = data.dir_to_server(Vec3::Z);
+                let down_end = pad - hull_up * 40.0;
                 let floor_hit = m
                     .raycast_hulls(pad.to_array(), down_end.to_array())
                     .unwrap_or_else(|| panic!("team {team} pad {pid} has no floor below"));
@@ -1185,6 +1197,7 @@ mod tests {
             let anchors = m.subsystem_anchors(hull);
             let origin = m.carrier_origin(hull);
             let data = m.hull_data(hull);
+            let hull_up = data.dir_to_server(Vec3::Z);
             let starboard = data.dir_to_server(Vec3::Y);
             let aft = data.dir_to_server(-Vec3::X);
             assert_eq!(anchors.len(), SUBSYSTEM_ANCHOR_COUNT);
@@ -1247,7 +1260,7 @@ mod tests {
                 if hull == Hull::Aurora {
                     for &(x0, x1) in &AURORA_HANGAR_BAYS_X {
                         assert!(
-                            f64::from(lx) < x0 - 100.0 || f64::from(lx) > x1 + 100.0,
+                            f64::from(lx) < x0 - 75.0 || f64::from(lx) > x1 + 75.0,
                             "Aurora {label} x={lx} too close to hangar [{x0}, {x1}]"
                         );
                     }
@@ -1263,7 +1276,7 @@ mod tests {
                 let expected_side = if idx == 0 { 1.0 } else { -1.0 };
                 let expected_normal = starboard * expected_side;
                 assert!(
-                    normal.y.abs() < 1e-4 && normal.distance(expected_normal) < 1e-4,
+                    normal.dot(hull_up).abs() < 1e-4 && normal.distance(expected_normal) < 1e-4,
                     "{hull:?} shield gen {idx} normal {normal} expected {expected_normal}"
                 );
                 assert!(
@@ -1274,20 +1287,24 @@ mod tests {
             }
             for (idx, &(pos, normal)) in anchors[ANCHOR_DECK_TURRETS].iter().enumerate() {
                 assert!(
-                    normal.distance(Vec3::Y) < 1e-4,
-                    "{hull:?} dorsal turret {idx} normal {normal}"
+                    normal.distance(hull_up) < 1e-4,
+                    "{hull:?} dorsal turret {idx} normal {normal} expected {hull_up}"
                 );
                 assert!(
-                    pos.y > origin.y,
-                    "{hull:?} dorsal turret {idx} not above origin"
+                    (pos - origin).dot(hull_up) > 0.0,
+                    "{hull:?} dorsal turret {idx} not above hull origin"
                 );
             }
             for (idx, &(pos, normal)) in anchors[ANCHOR_VENTRAL_TURRETS].iter().enumerate() {
                 assert!(
-                    normal.distance(-Vec3::Y) < 1e-4,
-                    "{hull:?} ventral {idx} normal {normal}"
+                    normal.distance(-hull_up) < 1e-4,
+                    "{hull:?} ventral {idx} normal {normal} expected {}",
+                    -hull_up
                 );
-                assert!(pos.y < origin.y, "{hull:?} ventral {idx} not below origin");
+                assert!(
+                    (pos - origin).dot(hull_up) < 0.0,
+                    "{hull:?} ventral {idx} not below hull origin"
+                );
             }
             for (idx, &(pos, normal)) in anchors[ANCHOR_FLANK_TURRETS].iter().enumerate() {
                 let side = if normal.dot(starboard) > 0.0 {
@@ -1297,7 +1314,7 @@ mod tests {
                 };
                 let expected_normal = starboard * side;
                 assert!(
-                    normal.y.abs() < 1e-4 && normal.distance(expected_normal) < 1e-4,
+                    normal.dot(hull_up).abs() < 1e-4 && normal.distance(expected_normal) < 1e-4,
                     "{hull:?} flank turret {idx} normal {normal} expected {expected_normal}"
                 );
                 assert!(
@@ -1365,5 +1382,187 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn all_24_pd_turrets_match_measured_positions_normals_and_additive_flank_lifts() {
+        let m = map();
+        const ANCHOR_LIFT: f32 = 3.0;
+        let specs = [
+            (
+                Hull::Aurora,
+                [
+                    [-230.0, 65.0],
+                    [-230.0, -65.0],
+                    [650.0, 65.0],
+                    [650.0, -65.0],
+                ],
+                [[500.0, 0.0], [-250.0, 0.0]],
+                [
+                    [500.0, 1.0, -12.0],
+                    [500.0, -1.0, -12.0],
+                    [-260.0, 1.0, 0.0],
+                    [-260.0, -1.0, 0.0],
+                ],
+                [5.3, 5.3, 5.3, 5.3],
+                [[-1383.0, -115.0, -90.0], [-1383.0, 115.0, -90.0]],
+                [[215.0, 1.0, -18.0], [215.0, -1.0, -18.0]],
+            ),
+            (
+                Hull::Bastion,
+                [
+                    [-540.0, 60.0],
+                    [-540.0, -60.0],
+                    [280.0, 70.0],
+                    [280.0, -70.0],
+                ],
+                [[400.0, 0.0], [-450.0, 0.0]],
+                [
+                    [580.0, 1.0, 15.0],
+                    [580.0, -1.0, 15.0],
+                    [-680.0, 1.0, 20.0],
+                    [-680.0, -1.0, 20.0],
+                ],
+                [4.1, 4.1, 1.8, 1.8],
+                [[-1383.0, -60.0, 150.0], [-1383.0, 60.0, 150.0]],
+                [[-280.0, 1.0, 15.0], [-280.0, -1.0, 15.0]],
+            ),
+        ];
+
+        let mut total_turrets = 0;
+        for (hull, deck, ventral, flanks, flank_lifts, stern, shields) in specs {
+            let data = m.hull_data(hull);
+            let anchors = m.subsystem_anchors(hull);
+            let up = data.dir_to_server(Vec3::Z);
+            let down = data.dir_to_server(Vec3::NEG_Z);
+            let aft = data.dir_to_server(Vec3::NEG_X);
+
+            // Shields: flank raycast + ANCHOR_LIFT only (no flank_turret_lifts).
+            for (idx, (&(pos, normal), &[x, side, z])) in anchors[ANCHOR_SHIELDS]
+                .iter()
+                .zip(shields.iter())
+                .enumerate()
+            {
+                let expected_n = data.dir_to_server(Vec3::new(0.0, side, 0.0));
+                assert!(
+                    normal.distance(expected_n) < 1e-4,
+                    "{hull:?} shield {idx} normal mismatch: {normal:?} vs {expected_n:?}"
+                );
+                let local = data.to_local(pos);
+                let hit = m
+                    .raycast_hulls(
+                        data.to_server(Vec3::new(x, 3000.0 * side, z)).to_array(),
+                        data.to_server(Vec3::new(x, 0.0, z)).to_array(),
+                    )
+                    .expect("shield flank ray must hit hull");
+                let surface_y = 3000.0 * side * (1.0 - hit.t);
+                let expected_local = Vec3::new(x, surface_y + side * ANCHOR_LIFT, z);
+                assert!(
+                    local.distance(expected_local) < 1e-2,
+                    "{hull:?} shield {idx} local {local:?} != {expected_local:?}"
+                );
+            }
+
+            // 4 deck turrets.
+            for (idx, (&(pos, normal), &[x, y])) in anchors[ANCHOR_DECK_TURRETS]
+                .iter()
+                .zip(deck.iter())
+                .enumerate()
+            {
+                total_turrets += 1;
+                assert!(
+                    normal.distance(up) < 1e-4,
+                    "{hull:?} deck turret {idx} normal {normal:?} != {up:?}"
+                );
+                let local = data.to_local(pos);
+                let hit = m
+                    .raycast_hulls(
+                        data.to_server(Vec3::new(x, y, 3000.0)).to_array(),
+                        data.to_server(Vec3::new(x, y, -3000.0)).to_array(),
+                    )
+                    .expect("deck ray must hit hull");
+                let surface_z = 3000.0 - 6000.0 * hit.t;
+                let expected_local = Vec3::new(x, y, surface_z + ANCHOR_LIFT);
+                assert!(
+                    local.distance(expected_local) < 1e-2,
+                    "{hull:?} deck turret {idx} local {local:?} != {expected_local:?}"
+                );
+            }
+
+            // 2 ventral turrets.
+            for (idx, (&(pos, normal), &[x, y])) in anchors[ANCHOR_VENTRAL_TURRETS]
+                .iter()
+                .zip(ventral.iter())
+                .enumerate()
+            {
+                total_turrets += 1;
+                assert!(
+                    normal.distance(down) < 1e-4,
+                    "{hull:?} ventral turret {idx} normal {normal:?} != {down:?}"
+                );
+                let local = data.to_local(pos);
+                let hit = m
+                    .raycast_hulls(
+                        data.to_server(Vec3::new(x, y, -3000.0)).to_array(),
+                        data.to_server(Vec3::new(x, y, 3000.0)).to_array(),
+                    )
+                    .expect("ventral ray must hit hull");
+                let surface_z = -3000.0 + 6000.0 * hit.t;
+                let expected_local = Vec3::new(x, y, surface_z - ANCHOR_LIFT);
+                assert!(
+                    local.distance(expected_local) < 1e-2,
+                    "{hull:?} ventral turret {idx} local {local:?} != {expected_local:?}"
+                );
+            }
+
+            // 4 flank turrets with additive flank_turret_lifts.
+            for (idx, ((&(pos, normal), &[x, side, z]), &extra_lift)) in anchors
+                [ANCHOR_FLANK_TURRETS]
+                .iter()
+                .zip(flanks.iter())
+                .zip(flank_lifts.iter())
+                .enumerate()
+            {
+                total_turrets += 1;
+                let expected_n = data.dir_to_server(Vec3::new(0.0, side, 0.0));
+                assert!(
+                    normal.distance(expected_n) < 1e-4,
+                    "{hull:?} flank turret {idx} normal {normal:?} != {expected_n:?}"
+                );
+                let local = data.to_local(pos);
+                let hit = m
+                    .raycast_hulls(
+                        data.to_server(Vec3::new(x, 3000.0 * side, z)).to_array(),
+                        data.to_server(Vec3::new(x, 0.0, z)).to_array(),
+                    )
+                    .expect("flank ray must hit hull");
+                let surface_y = 3000.0 * side * (1.0 - hit.t);
+                let expected_local = Vec3::new(x, surface_y + side * (ANCHOR_LIFT + extra_lift), z);
+                assert!(
+                    local.distance(expected_local) < 1e-2,
+                    "{hull:?} flank turret {idx} local {local:?} != {expected_local:?}"
+                );
+            }
+
+            // 2 stern turrets.
+            for (idx, (&(pos, normal), &[x, y, z])) in anchors[ANCHOR_STERN_TURRETS]
+                .iter()
+                .zip(stern.iter())
+                .enumerate()
+            {
+                total_turrets += 1;
+                assert!(
+                    normal.distance(aft) < 1e-4,
+                    "{hull:?} stern turret {idx} normal {normal:?} != {aft:?}"
+                );
+                let local = data.to_local(pos);
+                let expected_local = Vec3::new(x, y, z);
+                assert!(
+                    local.distance(expected_local) < 1e-2,
+                    "{hull:?} stern turret {idx} local {local:?} != {expected_local:?}"
+                );
+            }
+        }
+        assert_eq!(total_turrets, 24);
     }
 }

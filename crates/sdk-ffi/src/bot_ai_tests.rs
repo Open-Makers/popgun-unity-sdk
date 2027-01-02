@@ -37,9 +37,12 @@ fn hull_local_to_server(hull: rules_space::carriers::Hull, local: [f32; 3]) -> [
     let origin = map.carrier_origin(hull);
     let yaw = map.carrier_yaw_rad(hull);
     let (sin, cos) = yaw.sin_cos();
-    let dux = local[0] * cos - local[1] * sin;
-    let duy = local[0] * sin + local[1] * cos;
-    [origin.x + duy, origin.y + local[2], origin.z - dux]
+    let (sr, cr) = map.carrier_roll_rad(hull).sin_cos();
+    let lateral = local[1] * cr + local[2] * sr;
+    let height = local[2] * cr - local[1] * sr;
+    let dux = local[0] * cos - lateral * sin;
+    let duy = local[0] * sin + lateral * cos;
+    [origin.x + duy, origin.y + height, origin.z - dux]
 }
 
 fn mk_ship(owner: u32, pos: [f32; 3], hp: f32, shield: f32) -> DecodedEntity {
@@ -1534,7 +1537,8 @@ fn carriers_flank_shield_gen_outward_normal_and_los() {
             };
             let outward = crate::bot_ai::subsystem_outward(test_map(), shield_gen);
             assert!(
-                outward[1].abs() < 1e-4 && v_dot(outward, normal.to_array()) > 0.999,
+                (outward[1].abs() - test_map().carrier_roll_rad(hull).sin().abs()).abs() < 1e-4
+                    && v_dot(outward, normal.to_array()) > 0.999,
                 "{hull:?} shield gen {idx} outward {outward:?} != {normal:?}"
             );
             let open_side = v_add(pos.to_array(), v_scale(outward, 400.0));

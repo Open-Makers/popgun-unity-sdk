@@ -850,6 +850,12 @@ fn space_geometry_returns_no_map_without_loaded_map() {
             popgun_space_carrier_pose(client, 1, p.as_mut_ptr(), &mut yaw),
             POPGUN_SPACE_NO_MAP
         );
+        let mut roll = -99.0_f32;
+        assert_eq!(
+            popgun_space_carrier_roll(client, 1, &mut roll),
+            POPGUN_SPACE_NO_MAP
+        );
+        assert_eq!(roll, -99.0_f32);
         assert_eq!(
             popgun_space_is_in_resupply_zone(client, 1, 0.0, 0.0, 0.0),
             POPGUN_SPACE_NO_MAP
@@ -864,8 +870,8 @@ fn space_geometry_returns_no_map_without_loaded_map() {
 fn space_geometry_null_client_returns_no_map() {
     unsafe {
         let (from, to) = ([0.0_f32; 3], [10.0_f32, 0.0, 0.0]);
-        let (mut p, mut n, mut yaw, mut team, mut radius) =
-            ([0.0_f32; 3], [0.0_f32; 3], 0.0_f32, 0u8, 0.0_f32);
+        let (mut p, mut n, mut yaw, mut roll, mut team, mut radius) =
+            ([0.0_f32; 3], [0.0_f32; 3], 0.0_f32, -99.0_f32, 0u8, 0.0_f32);
 
         assert_eq!(
             popgun_space_can_request_dock(ptr::null(), 1, 0.0, 0.0, 0.0),
@@ -905,6 +911,15 @@ fn space_geometry_null_client_returns_no_map() {
             POPGUN_SPACE_NO_MAP
         );
         assert_eq!(
+            popgun_space_carrier_roll(ptr::null(), 1, &mut roll),
+            POPGUN_SPACE_NO_MAP
+        );
+        assert_eq!(roll, -99.0_f32);
+        assert_eq!(
+            popgun_space_carrier_roll(ptr::null(), 1, ptr::null_mut()),
+            0
+        );
+        assert_eq!(
             popgun_space_is_in_resupply_zone(ptr::null(), 1, 0.0, 0.0, 0.0),
             POPGUN_SPACE_NO_MAP
         );
@@ -923,16 +938,18 @@ fn space_carrier_pose_and_resupply_zone() {
     let map = test_space_map();
     unsafe {
         let client = client_with_carriers_map();
-        let (mut origin, mut yaw) = ([0.0_f32; 3], 0.0_f32);
+        let (mut origin, mut yaw, mut roll) = ([0.0_f32; 3], 0.0_f32, -99.0_f32);
 
-        for (team, hull) in [
+        for (team, hull, expected_roll_deg) in [
             (
                 rules_space::TEAM_AURORA,
                 rules_space::carriers::Hull::Aurora,
+                0.0_f32,
             ),
             (
                 rules_space::TEAM_BASTION,
                 rules_space::carriers::Hull::Bastion,
+                -35.0_f32,
             ),
         ] {
             assert_eq!(
@@ -942,6 +959,10 @@ fn space_carrier_pose_and_resupply_zone() {
             let exp_origin: [f32; 3] = map.carrier_origin(hull).into();
             assert_eq!(origin, exp_origin);
             assert!((yaw - map.carrier_yaw_rad(hull)).abs() < 1e-6);
+
+            assert_eq!(popgun_space_carrier_roll(client, team, &mut roll), 1);
+            assert!((roll - map.carrier_roll_rad(hull)).abs() < 1e-6);
+            assert!((roll - expected_roll_deg.to_radians()).abs() < 1e-5);
         }
         assert_eq!(
             popgun_space_carrier_pose(client, 99, origin.as_mut_ptr(), &mut yaw),
@@ -951,6 +972,10 @@ fn space_carrier_pose_and_resupply_zone() {
             popgun_space_carrier_pose(client, 1, ptr::null_mut(), &mut yaw),
             0
         );
+        roll = 123.0_f32;
+        assert_eq!(popgun_space_carrier_roll(client, 99, &mut roll), 0);
+        assert_eq!(roll, 123.0_f32);
+        assert_eq!(popgun_space_carrier_roll(client, 1, ptr::null_mut()), 0);
 
         // Resupply zone needs [game] config with assault.resupply_range -> 2 until received.
         let rearm = map.aurora_rearm_point(0);
