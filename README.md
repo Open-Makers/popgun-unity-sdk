@@ -22,12 +22,12 @@ Connect to the hosted server shown in your PopGun Server Panel (`<YOUR_SERVER_HO
 ## Prebuilt SDK Installation
 
 ### Unity Package (UPM)
-Download `popgun-unity-sdk-v*.zip` from the [latest release](https://github.com/Open-Makers/popgun-unity-sdk/releases/latest) (`v0.28.2`), extract `com.popgun.sdk` into `Packages/`, and add `"com.popgun.sdk": "file:com.popgun.sdk"` to `Packages/manifest.json`.
+Download `popgun-unity-sdk-v*.zip` from the [latest release](https://github.com/Open-Makers/popgun-unity-sdk/releases/latest) (`v0.28.3`), extract `com.popgun.sdk` into `Packages/`, and add `"com.popgun.sdk": "file:com.popgun.sdk"` to `Packages/manifest.json`.
 
 ### Homebrew Tap (Standalone Space Arena on macOS)
 ```bash
-brew tap open-makers/popgun-unity https://github.com/Open-Makers/popgun-unity-sdk
-brew install --cask popgun-arena-unity
+brew tap open-makers/popgun-games && brew trust open-makers/popgun-games
+brew install --cask open-makers/popgun-games/popgun-arena-unity
 ```
 
 ## Build from Source
