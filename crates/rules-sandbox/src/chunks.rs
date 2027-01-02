@@ -22,6 +22,9 @@ pub const ITEM_CUTLASS: u8 = 101;
 pub const ITEM_FLINTLOCK: u8 = 102;
 pub const ITEM_TOOL: u8 = 103;
 pub const ITEM_PROVISIONS: u8 = 104;
+pub const ITEM_IRON_INGOT: u8 = 107;
+pub const ITEM_LEATHER_ARMOR: u8 = 108;
+pub const ITEM_IRON_ARMOR: u8 = 109;
 
 /// Block / item material id shared between terrain, building, and inventory.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Encode, Decode)]
@@ -48,9 +51,20 @@ impl BlockId {
     pub const CHEST: Self = Self(17);
     pub const CANNON: Self = Self(18);
     pub const BEDROCK: Self = Self(19);
+    pub const FURNACE: Self = Self(20);
+    pub const DOOR_CLOSED: Self = Self(21);
+    pub const DOOR_OPEN: Self = Self(22);
+    pub const BED: Self = Self(23);
+    pub const GRAVE: Self = Self(24);
 
     pub const fn is_solid(self) -> bool {
-        !matches!(self.0, 0 | 8 | 11)
+        !matches!(self.0, 0 | 8 | 11 | 22 | 24)
+    }
+
+    /// Blocks that transmit structural support (solid blocks plus open doors so toggling
+    /// a door never triggers a surprise collapse).
+    pub const fn is_load_bearing(self) -> bool {
+        self.is_solid() || self.0 == Self::DOOR_OPEN.0
     }
 
     /// Rock that only a pickaxe can break.
@@ -59,21 +73,22 @@ impl BlockId {
     }
 
     pub const fn is_breakable(self) -> bool {
-        matches!(self.0, 1..=7 | 9..=12 | 14..=16 | 18)
+        matches!(self.0, 1..=7 | 9..=12 | 14..=16 | 18 | 20..=23)
     }
 
     pub const fn is_placeable(self) -> bool {
-        matches!(self.0, 1..=7 | 9..=12 | 15..=16 | 18)
+        matches!(self.0, 1..=7 | 9..=12 | 15..=16 | 18 | 20 | 21 | 23)
     }
 
     pub const fn is_structural(self) -> bool {
-        matches!(self.0, 3 | 5 | 6 | 10 | 15 | 16 | 18)
+        matches!(self.0, 3 | 5 | 6 | 10 | 15 | 16 | 18 | 20..=23)
     }
 
     pub const fn drop_item(self) -> Option<Self> {
         match self.0 {
-            0 | 8 | 13 | 17 | 19 => None,
+            0 | 8 | 13 | 17 | 19 | 24 => None,
             7 => Some(Self::DIRT),
+            22 => Some(Self::DOOR_CLOSED),
             _ => Some(self),
         }
     }
@@ -173,27 +188,32 @@ pub fn encode_rle(blocks: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Decodes an RLE stream back into exactly `CHUNK_VOLUME` bytes.
-pub fn decode_rle(rle: &[u8]) -> Result<Vec<u8>, ChunkError> {
+/// Decodes an RLE stream back into exactly `expected_len` bytes.
+pub fn decode_rle_len(rle: &[u8], expected_len: usize) -> Result<Vec<u8>, ChunkError> {
     if !rle.len().is_multiple_of(2) {
         return Err(ChunkError::InvalidRle("odd byte count"));
     }
-    let mut out = Vec::with_capacity(CHUNK_VOLUME);
+    let mut out = Vec::with_capacity(expected_len);
     let (pairs, _) = rle.as_chunks::<2>();
     for &[run_u8, block] in pairs {
         let run = run_u8 as usize;
         if run == 0 {
             return Err(ChunkError::InvalidRle("zero run length"));
         }
-        if out.len() + run > CHUNK_VOLUME {
+        if out.len() + run > expected_len {
             return Err(ChunkError::InvalidRle("overflows chunk volume"));
         }
         out.resize(out.len() + run, block);
     }
-    if out.len() != CHUNK_VOLUME {
+    if out.len() != expected_len {
         return Err(ChunkError::InvalidRle("incomplete chunk volume"));
     }
     Ok(out)
+}
+
+/// Decodes an RLE stream back into exactly `CHUNK_VOLUME` bytes.
+pub fn decode_rle(rle: &[u8]) -> Result<Vec<u8>, ChunkError> {
+    decode_rle_len(rle, CHUNK_VOLUME)
 }
 
 /// Server-configurable cave generation scaling (percentages of legacy baseline).
@@ -362,7 +382,7 @@ impl Chunk {
         let idx = local_index(lx, ly, lz);
         self.blocks[idx] = block.0;
         let mask = 1u8 << (idx % 8);
-        if placed && block.is_solid() {
+        if placed && block.is_load_bearing() {
             self.placed[idx / 8] |= mask;
         } else {
             self.placed[idx / 8] &= !mask;
@@ -372,10 +392,16 @@ impl Chunk {
     }
 
     pub fn to_snapshot_msg(&self, coord: ChunkCoord) -> WorldMsg {
+        let placed_rle = if self.placed.iter().all(|&b| b == 0) {
+            Vec::new()
+        } else {
+            encode_rle(&self.placed)
+        };
         WorldMsg::ChunkSnapshot {
             coord,
             revision: self.revision,
             rle_blocks: encode_rle(&self.blocks),
+            placed_rle,
         }
     }
 }
@@ -387,12 +413,15 @@ pub enum WorldMsg {
         coord: ChunkCoord,
         revision: u64,
         rle_blocks: Vec<u8>,
+        /// RLE-encoded `PLACED_BYTES` bitset; empty means all zeros (natural terrain).
+        placed_rle: Vec<u8>,
     },
     BlockDelta {
         wx: i32,
         wy: i32,
         wz: i32,
         block: u8,
+        placed: bool,
         revision: u64,
     },
     InventorySync {
@@ -431,6 +460,29 @@ pub enum WorldMsg {
         time_permille: u16,
         debris_seq: u8,
     },
+    /// Private per-player vitals & tool durability (sent only to owner on change).
+    PlayerVitals {
+        hunger: u8,
+        armor_pct: u8,
+        bed_set: bool,
+        /// `(item_id, remaining, max)` for owned tools/weapons.
+        durabilities: Vec<(u8, u16, u16)>,
+    },
+    /// Online player IDs and display names for overhead nicknames and chat attribution.
+    PlayerRoster {
+        players: Vec<(u32, String)>,
+    },
+    /// Sanitized multiplayer chat message broadcast to all connected players.
+    ChatMessage {
+        sender_id: u32,
+        sender_name: String,
+        text: String,
+    },
+    /// Server event notification (join/leave, death grave coords, bed set, tool broken, etc.).
+    EventNotice {
+        kind: u8,
+        text: String,
+    },
 }
 
 impl WorldMsg {
@@ -452,12 +504,35 @@ pub struct SavedChunk {
     pub placed_bits: Vec<u8>,
 }
 
+/// Saved per-player state keyed by player name in `WorldSave` (schema v6, kept for migration).
+#[derive(Clone, Debug, PartialEq, Encode, Decode)]
+struct SavedPlayerV6 {
+    position: [f32; 3],
+    hp: f32,
+    stamina: f32,
+    inventory: BTreeMap<u8, u32>,
+}
+
+/// Legacy v6 world save payload kept for lossless v6 → v7 migration on load.
+#[derive(Clone, Debug, PartialEq, Encode, Decode)]
+struct WorldSaveV6 {
+    schema_version: u32,
+    map_hash: u64,
+    world_seed: u64,
+    dirty_chunks: Vec<SavedChunk>,
+    saved_players: BTreeMap<String, SavedPlayerV6>,
+    chests: ChestMap,
+}
+
 /// Saved per-player state keyed by player name in `WorldSave`.
 #[derive(Clone, Debug, PartialEq, Encode, Decode)]
 pub struct SavedPlayer {
     pub position: [f32; 3],
     pub hp: f32,
     pub stamina: f32,
+    pub hunger: f32,
+    pub bed_pos: Option<(i32, i32, i32)>,
+    pub tool_durability: BTreeMap<u8, u16>,
     pub inventory: BTreeMap<u8, u32>,
 }
 
@@ -476,21 +551,53 @@ pub struct WorldSave {
 }
 
 impl WorldSave {
-    pub const SCHEMA_VERSION: u32 = 6;
+    pub const SCHEMA_VERSION: u32 = 7;
 
     pub fn encode(&self) -> Vec<u8> {
         bitcode::encode(self)
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, ChunkError> {
-        let save: Self = bitcode::decode(bytes).map_err(|e| ChunkError::Codec(e.to_string()))?;
-        if save.schema_version != Self::SCHEMA_VERSION {
-            return Err(ChunkError::UnsupportedSchemaVersion(
-                save.schema_version,
-                Self::SCHEMA_VERSION,
-            ));
+        if let Ok(save) = bitcode::decode::<Self>(bytes)
+            && save.schema_version == Self::SCHEMA_VERSION
+        {
+            return Ok(save);
         }
-        Ok(save)
+        if let Ok(v6) = bitcode::decode::<WorldSaveV6>(bytes)
+            && v6.schema_version == 6
+        {
+            let saved_players = v6
+                .saved_players
+                .into_iter()
+                .map(|(k, p)| {
+                    (
+                        k,
+                        SavedPlayer {
+                            position: p.position,
+                            hp: p.hp,
+                            stamina: p.stamina,
+                            hunger: 100.0,
+                            bed_pos: None,
+                            tool_durability: BTreeMap::new(),
+                            inventory: p.inventory,
+                        },
+                    )
+                })
+                .collect();
+            return Ok(Self {
+                schema_version: Self::SCHEMA_VERSION,
+                map_hash: v6.map_hash,
+                world_seed: v6.world_seed,
+                dirty_chunks: v6.dirty_chunks,
+                saved_players,
+                chests: v6.chests,
+            });
+        }
+        let save: Self = bitcode::decode(bytes).map_err(|e| ChunkError::Codec(e.to_string()))?;
+        Err(ChunkError::UnsupportedSchemaVersion(
+            save.schema_version,
+            Self::SCHEMA_VERSION,
+        ))
     }
 
     pub fn save_to_file(&self, path: &Path) -> Result<(), ChunkError> {
@@ -761,6 +868,7 @@ impl ChunkWorld {
             wy,
             wz,
             block: block.0,
+            placed: placed && block.is_load_bearing(),
             revision: chunk.revision,
         })
     }
@@ -780,13 +888,19 @@ impl ChunkWorld {
                 coord,
                 revision,
                 rle_blocks,
+                placed_rle,
             } => {
                 let blocks = decode_rle(&rle_blocks)?;
+                let placed = if placed_rle.is_empty() {
+                    vec![0u8; PLACED_BYTES]
+                } else {
+                    decode_rle_len(&placed_rle, PLACED_BYTES)?
+                };
                 self.chunks.insert(
                     coord,
                     Chunk {
                         blocks,
-                        placed: vec![0u8; PLACED_BYTES],
+                        placed,
                         revision,
                         dirty: false,
                     },
@@ -798,12 +912,13 @@ impl ChunkWorld {
                 wy,
                 wz,
                 block,
+                placed,
                 revision,
             } => {
                 if let Some((coord, lx, ly, lz)) = world_to_chunk(wx, wy, wz)
                     && let Some(chunk) = self.chunks.get_mut(&coord)
                 {
-                    chunk.set(lx, ly, lz, BlockId(block), false);
+                    chunk.set(lx, ly, lz, BlockId(block), placed);
                     chunk.revision = revision;
                     return Ok(Some(coord));
                 }
@@ -814,7 +929,11 @@ impl ChunkWorld {
             | WorldMsg::ChestSync { .. }
             | WorldMsg::ChestClosed { .. }
             | WorldMsg::ChestLid { .. }
-            | WorldMsg::IslandState { .. } => Ok(None),
+            | WorldMsg::IslandState { .. }
+            | WorldMsg::PlayerVitals { .. }
+            | WorldMsg::PlayerRoster { .. }
+            | WorldMsg::ChatMessage { .. }
+            | WorldMsg::EventNotice { .. } => Ok(None),
         }
     }
 
@@ -878,12 +997,19 @@ impl ChunkWorld {
         1.0
     }
 
-    /// Valheim-style structural support check: returns `true` if a newly placed block
-    /// at `(wx, wy, wz)` is within `max_support_distance` steps of a natural grounded block.
-    pub fn has_structural_support(&self, wx: i32, wy: i32, wz: i32, max_dist: u8) -> bool {
+    /// Returns the shortest step distance (`0..=max_dist`) from `(wx, wy, wz)` to a natural
+    /// grounded load-bearing block (`0` = grounded itself, `1..=max_dist` = steps away), or
+    /// `None` if unsupported (or if the search cannot reach ground within `max_dist`).
+    ///
+    /// Used both for server structural-support validation and client Valheim-style stability colors.
+    pub fn support_distance(&self, wx: i32, wy: i32, wz: i32, max_dist: u8) -> Option<u8> {
         let max_d = max_dist as u32;
-        if max_d == 0 {
-            return false;
+        if max_d == 0 || !self.is_within_bounds(wx, wy, wz) {
+            return None;
+        }
+        let here = self.get_block(wx, wy, wz);
+        if here.is_load_bearing() && !self.is_placed(wx, wy, wz) {
+            return Some(0);
         }
         let mut visited = BTreeSet::new();
         let mut queue = VecDeque::new();
@@ -902,17 +1028,23 @@ impl ChunkWorld {
                     continue;
                 }
                 let blk = self.get_block(nx, ny, nz);
-                if !blk.is_solid() {
+                if !blk.is_load_bearing() {
                     continue;
                 }
-                // Any natural (non-player-placed) solid block grounds the structure.
+                // Any natural (non-player-placed) load-bearing block grounds the structure.
                 if !self.is_placed(nx, ny, nz) {
-                    return true;
+                    return Some((dist + 1) as u8);
                 }
                 queue.push_back((nx, ny, nz, dist + 1));
             }
         }
-        false
+        None
+    }
+
+    /// Valheim-style structural support check: returns `true` if a newly placed block
+    /// at `(wx, wy, wz)` is within `max_support_distance` steps of a natural grounded block.
+    pub fn has_structural_support(&self, wx: i32, wy: i32, wz: i32, max_dist: u8) -> bool {
+        self.support_distance(wx, wy, wz, max_dist).is_some()
     }
 
     /// After breaking a block at `origin`, collapses any player-placed blocks within
@@ -924,7 +1056,7 @@ impl ChunkWorld {
         for x in (ox - r)..=(ox + r) {
             for y in (oy - r).max(0)..=(oy + r).min(CHUNK_HEIGHT as i32 - 1) {
                 for z in (oz - r)..=(oz + r) {
-                    if self.is_placed(x, y, z) && self.get_block(x, y, z).is_solid() {
+                    if self.is_placed(x, y, z) && self.get_block(x, y, z).is_load_bearing() {
                         candidates.insert((x, y, z));
                     }
                 }
@@ -934,7 +1066,7 @@ impl ChunkWorld {
             return Vec::new();
         }
 
-        // Multi-source BFS from every natural solid block adjacent to the candidate region.
+        // Multi-source BFS from every natural load-bearing block adjacent to the candidate region.
         let mut dists: BTreeMap<(i32, i32, i32), u8> = BTreeMap::new();
         let mut queue: VecDeque<((i32, i32, i32), u8)> = VecDeque::new();
         let pad = r + 1;
@@ -942,7 +1074,7 @@ impl ChunkWorld {
             for y in (oy - pad).max(0)..=(oy + pad).min(CHUNK_HEIGHT as i32 - 1) {
                 for z in (oz - pad)..=(oz + pad) {
                     if self.is_within_bounds(x, y, z)
-                        && self.get_block(x, y, z).is_solid()
+                        && self.get_block(x, y, z).is_load_bearing()
                         && !self.is_placed(x, y, z)
                     {
                         dists.insert((x, y, z), 0);
@@ -961,7 +1093,9 @@ impl ChunkWorld {
                 if dists.contains_key(&np) {
                     continue;
                 }
-                if self.is_placed(np.0, np.1, np.2) && self.get_block(np.0, np.1, np.2).is_solid() {
+                if self.is_placed(np.0, np.1, np.2)
+                    && self.get_block(np.0, np.1, np.2).is_load_bearing()
+                {
                     dists.insert(np, d + 1);
                     queue.push_back((np, d + 1));
                 }

@@ -23,3 +23,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 config = { path = "../config" }
+
+[[example]]
+name = "bench_sandbox"
+required-features = ["test-support"]

@@ -359,9 +359,7 @@ impl SandboxMap {
         }
         for (i, ship) in self.anchored_ships.iter().enumerate() {
             if !ship.x.is_finite() || !ship.z.is_finite() || !ship.yaw.is_finite() {
-                return Err(format!(
-                    "anchored_ships[{i}]: x, z, and yaw must be finite"
-                ));
+                return Err(format!("anchored_ships[{i}]: x, z, and yaw must be finite"));
             }
         }
 

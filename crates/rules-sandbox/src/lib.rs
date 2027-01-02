@@ -28,8 +28,9 @@ use crate::chunks::{
     WorldMsg, WorldSave, world_to_chunk,
 };
 pub use crate::chunks::{
-    CHUNK_VOLUME, Chunk, ITEM_CUTLASS, ITEM_FLINTLOCK, ITEM_PROVISIONS, ITEM_TOOL, IslandBiome,
-    SEA_LEVEL, decode_rle, encode_rle, island_column_info, island_surface_y, shipwreck_block_at,
+    CHUNK_VOLUME, Chunk, ITEM_CUTLASS, ITEM_FLINTLOCK, ITEM_IRON_ARMOR, ITEM_IRON_INGOT,
+    ITEM_LEATHER_ARMOR, ITEM_PROVISIONS, ITEM_TOOL, IslandBiome, SEA_LEVEL, decode_rle, encode_rle,
+    island_column_info, island_surface_y, shipwreck_block_at,
 };
 pub use crate::map::{GENERATOR_VERSION, SandboxMap};
 
@@ -90,6 +91,18 @@ pub const fn is_island_night(time_permille: u16) -> bool {
     time_permille >= 680 && time_permille < 920
 }
 
+pub const EVENT_NOTICE_INFO: u8 = 0;
+pub const EVENT_NOTICE_JOIN: u8 = 1;
+pub const EVENT_NOTICE_LEAVE: u8 = 2;
+pub const EVENT_NOTICE_DEATH: u8 = 3;
+pub const EVENT_NOTICE_BED: u8 = 4;
+pub const EVENT_NOTICE_TOOL_BROKE: u8 = 5;
+pub const EVENT_NOTICE_RATE_LIMIT: u8 = 6;
+pub const EVENT_NOTICE_SMELT: u8 = 7;
+
+pub const MAX_CHAT_BYTES: usize = 64;
+const CHAT_COOLDOWN_TICKS: u32 = 20;
+
 /// Discrete world interaction validated authoritatively on the server.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, bitcode::Encode, bitcode::Decode)]
 pub enum SandboxAction {
@@ -113,7 +126,7 @@ pub enum SandboxAction {
     Craft {
         recipe_id: u16,
     },
-    /// Opens the shared storage of the chest at the position (replaces any other open chest).
+    /// Opens the shared storage of the chest or grave at the position (replaces any other open chest).
     OpenChest {
         wx: i32,
         wy: i32,
@@ -144,6 +157,29 @@ pub enum SandboxAction {
     HarvestCarcass {
         yaw_mrad: i16,
         pitch_mrad: i16,
+    },
+    /// Toggles a door (`DOOR_CLOSED` <-> `DOOR_OPEN`) and its stacked partner if present.
+    ToggleDoor {
+        wx: i32,
+        wy: i32,
+        wz: i32,
+    },
+    /// Smelts raw ore + wood/planks into an iron ingot (or 2 coconuts into provisions) at a furnace.
+    Smelt {
+        wx: i32,
+        wy: i32,
+        wz: i32,
+    },
+    /// Binds the player's personal respawn point to a placed `BlockId::BED`.
+    SetBed {
+        wx: i32,
+        wy: i32,
+        wz: i32,
+    },
+    /// Sends a short UTF-8 multiplayer chat message (rate-limited by server simulation ticks).
+    SendChat {
+        len: u8,
+        bytes: [u8; MAX_CHAT_BYTES],
     },
 }
 
@@ -272,13 +308,17 @@ impl Schema for SandboxConfig {}
 const fn is_valid_item_id(id: u8) -> bool {
     matches!(
         id,
-        1..=19
+        1..=21
+            | 23
             | ITEM_CUTLASS
             | ITEM_FLINTLOCK
             | ITEM_TOOL
             | ITEM_PROVISIONS
             | ITEM_SHOVEL
             | ITEM_PICKAXE
+            | ITEM_IRON_INGOT
+            | ITEM_LEATHER_ARMOR
+            | ITEM_IRON_ARMOR
     )
 }
 
@@ -495,12 +535,104 @@ fn builtin_recipes() -> Vec<RecipeSpec> {
             output_count: 1,
             requires_workbench: true,
         },
+        RecipeSpec {
+            id: 12,
+            name: "stone_furnace".into(),
+            inputs: vec![(BlockId::STONE.0, 6), (BlockId::ORE.0, 2)],
+            output_block: BlockId::FURNACE.0,
+            output_count: 1,
+            requires_workbench: false,
+        },
+        RecipeSpec {
+            id: 13,
+            name: "wooden_door".into(),
+            inputs: vec![(BlockId::PLANKS.0, 4)],
+            output_block: BlockId::DOOR_CLOSED.0,
+            output_count: 1,
+            requires_workbench: false,
+        },
+        RecipeSpec {
+            id: 14,
+            name: "camp_bed".into(),
+            inputs: vec![(BlockId::WOOD.0, 4), (BlockId::SAIL.0, 2)],
+            output_block: BlockId::BED.0,
+            output_count: 1,
+            requires_workbench: false,
+        },
+        RecipeSpec {
+            id: 15,
+            name: "leather_armor".into(),
+            inputs: vec![(ITEM_PROVISIONS, 2), (BlockId::LEAVES.0, 4)],
+            output_block: ITEM_LEATHER_ARMOR,
+            output_count: 1,
+            requires_workbench: false,
+        },
+        RecipeSpec {
+            id: 16,
+            name: "iron_armor".into(),
+            inputs: vec![(ITEM_IRON_INGOT, 4), (BlockId::SAIL.0, 2)],
+            output_block: ITEM_IRON_ARMOR,
+            output_count: 1,
+            requires_workbench: true,
+        },
     ]
 }
 
 /// Salvage shovel and pickaxe item ids (inventory-only, unused by the shared chunk module).
 pub const ITEM_SHOVEL: u8 = 105;
 pub const ITEM_PICKAXE: u8 = 106;
+
+/// Max durability (uses before breaking) for each tool/weapon item.
+pub const fn tool_max_durability(item: u8) -> Option<u16> {
+    match item {
+        ITEM_TOOL | ITEM_SHOVEL => Some(60),
+        ITEM_PICKAXE | ITEM_FLINTLOCK => Some(80),
+        ITEM_CUTLASS => Some(100),
+        _ => None,
+    }
+}
+
+/// Highest owned armor damage-reduction percentage (non-stacking).
+pub fn armor_reduction_pct(inventory: &BTreeMap<u8, u32>) -> u8 {
+    if inventory.get(&ITEM_IRON_ARMOR).copied().unwrap_or(0) > 0 {
+        40
+    } else if inventory.get(&ITEM_LEATHER_ARMOR).copied().unwrap_or(0) > 0 {
+        20
+    } else {
+        0
+    }
+}
+
+fn sanitize_display_name(raw: &str, pid: PlayerId) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(24)
+        .collect::<String>()
+        .trim()
+        .to_string();
+    if cleaned.is_empty() {
+        format!("Pirate #{}", pid.0)
+    } else {
+        cleaned
+    }
+}
+
+fn sanitize_chat_text(bytes: &[u8; MAX_CHAT_BYTES], len: u8) -> Option<String> {
+    let n = (len as usize).min(MAX_CHAT_BYTES);
+    let raw = std::str::from_utf8(&bytes[..n]).ok()?;
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .to_string();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
 
 pub type BlockPos = (i32, i32, i32);
 
@@ -535,12 +667,15 @@ pub fn break_seconds(block: BlockId, tool: u8) -> f32 {
 pub struct Survivor {
     pub entity: EntityId,
     pub name: String,
+    pub display_name: String,
     pub persist_profile: bool,
     pub hp: f32,
     pub stamina: f32,
+    pub hunger: f32,
     pub alive: bool,
     pub sheltered: bool,
     pub vy: f32,
+    pub peak_fall_vy: f32,
     pub on_ground: bool,
     pub yaw_byte: u8,
     pub equipped_weapon: u8,
@@ -550,14 +685,23 @@ pub struct Survivor {
     pub spawn_protect_ticks: u16,
     pub debris_seq: u8,
     pub last_action_seq: u16,
+    pub last_chat_tick: u32,
+    /// Personal respawn bed block coordinate; verified on respawn.
+    pub bed_pos: Option<BlockPos>,
+    /// Remaining uses per owned tool/weapon item ID.
+    pub tool_durability: BTreeMap<u8, u16>,
     /// Transient hold-to-break progress; never persisted or replicated.
     pub dig: Option<DigProgress>,
     /// Chest this player currently views; transient, never persisted.
     pub open_chest: Option<BlockPos>,
     /// Ticket of the latest open request; echoed so clients can drop stale chest messages.
     pub chest_ticket: u16,
+    /// Last vitals tuple sent to this player so `PlayerVitals` is only pushed on change.
+    last_vitals_sent: Option<VitalsKey>,
     pub inventory: BTreeMap<u8, u32>,
 }
+
+type VitalsKey = (u8, u8, bool, Vec<(u8, u16, u16)>);
 
 #[derive(Clone, Debug)]
 pub struct NpcActor {
@@ -618,6 +762,9 @@ impl SandboxState {
                         position: [ent.position.x, ent.position.y, ent.position.z],
                         hp: s.hp,
                         stamina: s.stamina,
+                        hunger: s.hunger,
+                        bed_pos: s.bed_pos,
+                        tool_durability: s.tool_durability.clone(),
                         inventory: s.inventory.clone(),
                     },
                 );
@@ -707,8 +854,13 @@ impl SandboxState {
     pub fn reset_player_stream(&mut self, pid: PlayerId) {
         self.known_chunks.insert(pid, BTreeSet::new());
         self.pending_payloads.insert(pid, Vec::new());
+        if let Some(s) = self.players.get_mut(&pid) {
+            s.last_vitals_sent = None;
+        }
         self.enqueue_inventory_sync(pid);
         self.enqueue_island_state(pid);
+        self.enqueue_vitals_if_changed(pid);
+        self.enqueue_roster(pid);
     }
 
     fn enqueue_msg(&mut self, pid: PlayerId, msg: &WorldMsg) {
@@ -716,6 +868,95 @@ impl SandboxState {
             .entry(pid)
             .or_default()
             .push(msg.encode());
+    }
+
+    fn enqueue_vitals_if_changed(&mut self, pid: PlayerId) {
+        let Some(s) = self.players.get(&pid) else {
+            return;
+        };
+        let hunger_pct = s.hunger.clamp(0.0, 100.0).round() as u8;
+        let armor_pct = armor_reduction_pct(&s.inventory);
+        let has_bed = s.bed_pos.is_some();
+        let mut durability = Vec::new();
+        for (&item, &qty) in &s.inventory {
+            if qty > 0
+                && let Some(max_d) = tool_max_durability(item)
+            {
+                let cur = s.tool_durability.get(&item).copied().unwrap_or(max_d).min(max_d);
+                durability.push((item, cur, max_d));
+            }
+        }
+        let snapshot = (hunger_pct, armor_pct, has_bed, durability.clone());
+        if s.last_vitals_sent.as_ref() == Some(&snapshot) {
+            return;
+        }
+        if let Some(s_mut) = self.players.get_mut(&pid) {
+            s_mut.last_vitals_sent = Some(snapshot);
+        }
+        self.enqueue_msg(
+            pid,
+            &WorldMsg::PlayerVitals {
+                hunger: hunger_pct,
+                armor_pct,
+                bed_set: has_bed,
+                durabilities: durability,
+            },
+        );
+    }
+
+    fn build_roster_msg(&self) -> WorldMsg {
+        let players = self
+            .players
+            .iter()
+            .map(|(pid, s)| (pid.0, s.display_name.clone()))
+            .collect();
+        WorldMsg::PlayerRoster { players }
+    }
+
+    fn enqueue_roster(&mut self, pid: PlayerId) {
+        let msg = self.build_roster_msg();
+        self.enqueue_msg(pid, &msg);
+    }
+
+    fn broadcast_roster(&mut self) {
+        let msg = self.build_roster_msg();
+        let pids: Vec<PlayerId> = self.players.keys().copied().collect();
+        for pid in pids {
+            self.enqueue_msg(pid, &msg);
+        }
+    }
+
+    fn broadcast_chat(&mut self, from_pid: PlayerId, sender: String, text: String) {
+        let msg = WorldMsg::ChatMessage {
+            sender_id: from_pid.0,
+            sender_name: sender,
+            text,
+        };
+        let pids: Vec<PlayerId> = self.players.keys().copied().collect();
+        for pid in pids {
+            self.enqueue_msg(pid, &msg);
+        }
+    }
+
+    fn enqueue_event_notice(&mut self, pid: PlayerId, kind: u8, text: impl Into<String>) {
+        self.enqueue_msg(
+            pid,
+            &WorldMsg::EventNotice {
+                kind,
+                text: text.into(),
+            },
+        );
+    }
+
+    fn broadcast_event_notice(&mut self, kind: u8, text: impl Into<String>) {
+        let msg = WorldMsg::EventNotice {
+            kind,
+            text: text.into(),
+        };
+        let pids: Vec<PlayerId> = self.players.keys().copied().collect();
+        for pid in pids {
+            self.enqueue_msg(pid, &msg);
+        }
     }
 
     fn enqueue_island_state(&mut self, pid: PlayerId) {
@@ -888,7 +1129,7 @@ fn pos_to_chunk(pos: Vec3) -> ChunkCoord {
 
 pub struct SandboxRules;
 
-pub const RULES_VERSION: u16 = 8;
+pub const RULES_VERSION: u16 = 9;
 
 impl GameRules for SandboxRules {
     const VERSION: u16 = RULES_VERSION;
@@ -976,6 +1217,18 @@ impl GameRules for SandboxRules {
                 }
             }
             SandboxAction::HarvestCarcass { .. } => {}
+            SandboxAction::ToggleDoor { wy, .. }
+            | SandboxAction::Smelt { wy, .. }
+            | SandboxAction::SetBed { wy, .. } => {
+                if !(0..CHUNK_HEIGHT as i32).contains(&wy) {
+                    input.action = SandboxAction::None;
+                }
+            }
+            SandboxAction::SendChat { len, .. } => {
+                if len == 0 || (len as usize) > MAX_CHAT_BYTES {
+                    input.action = SandboxAction::None;
+                }
+            }
         }
     }
 
@@ -991,50 +1244,67 @@ impl GameRules for SandboxRules {
             None
         };
 
-        let (spawn_pos, hp, stamina, inventory) = if let Some(saved) = restored {
-            let mut pos = Vec3::from_array(saved.position);
-            if !pos.is_finite() {
-                pos = Vec3::from_array(map.player_spawn.fallback_pos);
-            }
-            let center = pos_to_chunk(pos);
-            st.chunks.ensure_radius(center, 1);
-            let foot_y = pos.y.floor() as i32;
-            if !(0..CHUNK_HEIGHT as i32 - 1).contains(&foot_y)
-                || is_body_blocked(&st.chunks, pos.x, pos.y, pos.z)
-            {
-                pos.y = st
-                    .chunks
-                    .surface_y(pos.x.floor() as i32, pos.z.floor() as i32);
-            }
-            let hp = if saved.hp.is_finite() && saved.hp > 0.0 {
-                saved.hp.min(st.max_hp)
+        let (spawn_pos, hp, stamina, hunger, bed_pos, tool_durability, inventory) =
+            if let Some(saved) = restored {
+                let mut pos = Vec3::from_array(saved.position);
+                if !pos.is_finite() {
+                    pos = Vec3::from_array(map.player_spawn.fallback_pos);
+                }
+                let center = pos_to_chunk(pos);
+                st.chunks.ensure_radius(center, 1);
+                let foot_y = pos.y.floor() as i32;
+                if !(0..CHUNK_HEIGHT as i32 - 1).contains(&foot_y)
+                    || is_body_blocked(&st.chunks, pos.x, pos.y, pos.z)
+                {
+                    pos.y = st
+                        .chunks
+                        .surface_y(pos.x.floor() as i32, pos.z.floor() as i32);
+                }
+                let hp = if saved.hp.is_finite() && saved.hp > 0.0 {
+                    saved.hp.min(st.max_hp)
+                } else {
+                    st.max_hp
+                };
+                let stamina = if saved.stamina.is_finite() && saved.stamina >= 0.0 {
+                    saved.stamina.min(st.max_stamina)
+                } else {
+                    st.max_stamina
+                };
+                let hunger = if saved.hunger.is_finite() {
+                    saved.hunger.clamp(0.0, 100.0)
+                } else {
+                    100.0
+                };
+                (
+                    pos,
+                    hp,
+                    stamina,
+                    hunger,
+                    saved.bed_pos,
+                    saved.tool_durability,
+                    saved.inventory,
+                )
             } else {
-                st.max_hp
+                let slot = (p.0.wrapping_sub(1)) as i32;
+                let spawn_x = map.player_spawn.origin[0] + slot * map.player_spawn.slot_step[0];
+                let spawn_z = map.player_spawn.origin[1] + slot * map.player_spawn.slot_step[1];
+                let center = pos_to_chunk(Vec3::new(spawn_x as f32, 0.0, spawn_z as f32));
+                st.chunks.ensure_radius(center, 1);
+                let spawn_y = st.chunks.surface_y(spawn_x, spawn_z);
+                (
+                    Vec3::new(spawn_x as f32 + 0.5, spawn_y, spawn_z as f32 + 0.5),
+                    st.max_hp,
+                    st.max_stamina,
+                    100.0,
+                    None,
+                    BTreeMap::new(),
+                    BTreeMap::from([
+                        (BlockId::WOOD.0, 8),
+                        (BlockId::STONE.0, 4),
+                        (BlockId::COCONUT.0, 2),
+                    ]),
+                )
             };
-            let stamina = if saved.stamina.is_finite() && saved.stamina >= 0.0 {
-                saved.stamina.min(st.max_stamina)
-            } else {
-                st.max_stamina
-            };
-            (pos, hp, stamina, saved.inventory)
-        } else {
-            let slot = (p.0.wrapping_sub(1)) as i32;
-            let spawn_x = map.player_spawn.origin[0] + slot * map.player_spawn.slot_step[0];
-            let spawn_z = map.player_spawn.origin[1] + slot * map.player_spawn.slot_step[1];
-            let center = pos_to_chunk(Vec3::new(spawn_x as f32, 0.0, spawn_z as f32));
-            st.chunks.ensure_radius(center, 1);
-            let spawn_y = st.chunks.surface_y(spawn_x, spawn_z);
-            (
-                Vec3::new(spawn_x as f32 + 0.5, spawn_y, spawn_z as f32 + 0.5),
-                st.max_hp,
-                st.max_stamina,
-                BTreeMap::from([
-                    (BlockId::WOOD.0, 8),
-                    (BlockId::STONE.0, 4),
-                    (BlockId::COCONUT.0, 2),
-                ]),
-            )
-        };
 
         let entity = world.spawn(Entity {
             position: spawn_pos,
@@ -1044,18 +1314,22 @@ impl GameRules for SandboxRules {
             replication: Replication::REPLICATED,
         });
 
+        let display_name = sanitize_display_name(&data.name, p);
         let sheltered = is_player_sheltered(&st.chunks, spawn_pos);
         st.players.insert(
             p,
             Survivor {
                 entity,
                 name: data.name.clone(),
+                display_name: display_name.clone(),
                 persist_profile: !data.name.is_empty() && !name_already_online,
                 hp,
                 stamina,
+                hunger,
                 alive: true,
                 sheltered,
                 vy: 0.0,
+                peak_fall_vy: 0.0,
                 on_ground: true,
                 yaw_byte: yaw_to_byte(map.player_spawn.initial_yaw),
                 equipped_weapon: 0,
@@ -1065,9 +1339,13 @@ impl GameRules for SandboxRules {
                 spawn_protect_ticks: 100,
                 debris_seq: 0,
                 last_action_seq: 0,
+                last_chat_tick: 0,
+                bed_pos,
+                tool_durability,
                 dig: None,
                 open_chest: None,
                 chest_ticket: 0,
+                last_vitals_sent: None,
                 inventory,
             },
         );
@@ -1076,12 +1354,19 @@ impl GameRules for SandboxRules {
 
         st.enqueue_inventory_sync(p);
         st.enqueue_island_state(p);
+        st.enqueue_vitals_if_changed(p);
         st.stream_chunks_for_player(p, pos_to_chunk(spawn_pos));
+        st.broadcast_roster();
+        st.broadcast_event_notice(
+            EVENT_NOTICE_JOIN,
+            format!("{display_name} landed on the island"),
+        );
     }
 
     fn on_leave(st: &mut Self::State, world: &mut World, p: PlayerId) {
         st.set_open_chest(p, None);
         if let Some(survivor) = st.players.remove(&p) {
+            let display_name = survivor.display_name.clone();
             if survivor.persist_profile
                 && let Some(ent) = world.get(survivor.entity)
             {
@@ -1091,11 +1376,19 @@ impl GameRules for SandboxRules {
                         position: [ent.position.x, ent.position.y, ent.position.z],
                         hp: survivor.hp,
                         stamina: survivor.stamina,
+                        hunger: survivor.hunger,
+                        bed_pos: survivor.bed_pos,
+                        tool_durability: survivor.tool_durability,
                         inventory: survivor.inventory,
                     },
                 );
             }
             world.despawn(survivor.entity);
+            st.broadcast_roster();
+            st.broadcast_event_notice(
+                EVENT_NOTICE_LEAVE,
+                format!("{display_name} left the island"),
+            );
         }
         st.known_chunks.remove(&p);
         st.pending_payloads.remove(&p);
@@ -1203,6 +1496,9 @@ impl GameRules for SandboxRules {
         }
 
         step_npcs(st, ctx.world, ctx.dt);
+        for pid in &player_ids {
+            st.enqueue_vitals_if_changed(*pid);
+        }
 
         if st.weather != prev_weather || st.tick_counter.is_multiple_of(20) {
             st.broadcast_island_state();
@@ -1777,16 +2073,144 @@ fn step_npcs(st: &mut SandboxState, world: &mut World, dt: f32) {
     }
 
     for (pid, dmg) in player_damage {
-        if let Some(s) = st.players.get_mut(&pid)
+        let died = if let Some(s) = st.players.get_mut(&pid)
             && s.alive
         {
-            s.hp = (s.hp - dmg).max(0.0);
-            if s.hp <= 0.0 {
-                s.alive = false;
-                s.respawn_ticks = 60;
+            let armor = armor_reduction_pct(&s.inventory);
+            let mitigated = dmg * (1.0 - f32::from(armor) / 100.0);
+            s.hp = (s.hp - mitigated).max(0.0);
+            s.hp <= 0.0
+        } else {
+            false
+        };
+        if died {
+            kill_player(st, world, pid, "slain on the island");
+        }
+    }
+}
+
+/// Decrements durability on an owned tool/weapon; breaks one item and notifies the owner at 0.
+fn consume_tool_durability(st: &mut SandboxState, pid: PlayerId, item: u8) {
+    let Some(max_d) = tool_max_durability(item) else {
+        return;
+    };
+    let mut broke = false;
+    if let Some(s) = st.players.get_mut(&pid) {
+        let qty = s.inventory.get(&item).copied().unwrap_or(0);
+        if qty == 0 {
+            return;
+        }
+        let cur = s.tool_durability.get(&item).copied().unwrap_or(max_d);
+        if cur <= 1 {
+            broke = true;
+            if qty == 1 {
+                s.inventory.remove(&item);
+                s.tool_durability.remove(&item);
+            } else {
+                s.inventory.insert(item, qty - 1);
+                s.tool_durability.insert(item, max_d);
+            }
+        } else {
+            s.tool_durability.insert(item, cur - 1);
+        }
+    }
+    if broke {
+        st.enqueue_inventory_sync(pid);
+        st.enqueue_event_notice(pid, EVENT_NOTICE_TOOL_BROKE, "Your tool broke!");
+    }
+    st.enqueue_vitals_if_changed(pid);
+}
+
+fn find_grave_pos(st: &SandboxState, death_pos: Vec3) -> Option<BlockPos> {
+    let bx = death_pos.x.floor() as i32;
+    let by = (death_pos.y.floor() as i32).clamp(1, CHUNK_HEIGHT as i32 - 2);
+    let bz = death_pos.z.floor() as i32;
+    let can_place = |x: i32, y: i32, z: i32| -> bool {
+        if !st.chunks.is_within_bounds(x, y, z) || y <= 0 || y >= CHUNK_HEIGHT as i32 - 1 {
+            return false;
+        }
+        if st.chests.contains_key(&(x, y, z)) {
+            return false;
+        }
+        st.chunks.get_block(x, y, z) == BlockId::AIR
+    };
+    if can_place(bx, by, bz) {
+        return Some((bx, by, bz));
+    }
+    for radius in 1i32..=2 {
+        for dy in [0, 1, -1] {
+            for dx in -radius..=radius {
+                for dz in -radius..=radius {
+                    if dx.abs() != radius && dz.abs() != radius {
+                        continue;
+                    }
+                    let (cx, cy, cz) = (bx + dx, by + dy, bz + dz);
+                    if can_place(cx, cy, cz) {
+                        return Some((cx, cy, cz));
+                    }
+                }
             }
         }
     }
+    None
+}
+
+/// Idempotent death handler shared by every lethal source (NPCs, hurricane, hunger, fall).
+fn kill_player(st: &mut SandboxState, world: &mut World, pid: PlayerId, cause: &str) {
+    let Some(is_alive) = st.players.get(&pid).map(|s| s.alive) else {
+        return;
+    };
+    if !is_alive {
+        return;
+    }
+    st.close_chest(pid);
+    let (entity, display_name, has_loot) = {
+        let Some(s) = st.players.get_mut(&pid) else {
+            return;
+        };
+        s.alive = false;
+        s.hp = 0.0;
+        s.respawn_ticks = 60;
+        s.peak_fall_vy = 0.0;
+        s.dig = None;
+        (s.entity, s.display_name.clone(), !s.inventory.is_empty())
+    };
+    let death_pos = if let Some(ent) = world.get_mut(entity) {
+        ent.velocity = Vec3::ZERO;
+        Some(ent.position)
+    } else {
+        None
+    };
+
+    let mut grave_coords = None;
+    if has_loot
+        && let Some(pos) = death_pos
+    {
+        st.chunks.ensure_radius(pos_to_chunk(pos), 1);
+        if let Some(gpos) = find_grave_pos(st, pos)
+            && let Some(delta) = st.chunks.set_block(gpos.0, gpos.1, gpos.2, BlockId::GRAVE, false)
+        {
+            if let Some(s) = st.players.get_mut(&pid) {
+                let dropped = std::mem::take(&mut s.inventory);
+                s.tool_durability.clear();
+                st.chests.insert(gpos, dropped);
+                st.chest_revs.insert(gpos, 0);
+            }
+            if let Some((coord, _, _, _)) = world_to_chunk(gpos.0, gpos.1, gpos.2) {
+                st.broadcast_block_delta(coord, &delta);
+            }
+            st.enqueue_inventory_sync(pid);
+            grave_coords = Some(gpos);
+        }
+    }
+
+    let notice = if let Some((gx, gy, gz)) = grave_coords {
+        format!("{display_name} {cause} (grave at {gx}, {gy}, {gz})")
+    } else {
+        format!("{display_name} {cause}")
+    };
+    st.broadcast_event_notice(EVENT_NOTICE_DEATH, notice);
+    st.enqueue_vitals_if_changed(pid);
 }
 
 fn step_player_status_and_movement(
@@ -1813,26 +2237,59 @@ fn step_player_status_and_movement(
         if survivor.respawn_ticks == 0
             && let Some(map) = st.chunks.map().cloned()
         {
-            let slot = (pid.0.wrapping_sub(1)) as i32;
-            let spawn_x = map.player_spawn.origin[0] + slot * map.player_spawn.slot_step[0];
-            let spawn_z = map.player_spawn.origin[1] + slot * map.player_spawn.slot_step[1];
-            st.chunks.ensure_radius(
-                pos_to_chunk(Vec3::new(spawn_x as f32, 0.0, spawn_z as f32)),
-                1,
-            );
-            let sy = st.chunks.surface_y(spawn_x, spawn_z);
+            let bed_candidate = survivor.bed_pos;
+            let mut respawn_pos = None;
+            let mut bed_cleared = false;
+            if let Some((bx, by, bz)) = bed_candidate {
+                st.chunks
+                    .ensure_radius(pos_to_chunk(Vec3::new(bx as f32, by as f32, bz as f32)), 1);
+                if st.chunks.get_block(bx, by, bz) == BlockId::BED
+                    && !st.chunks.get_block(bx, by + 1, bz).is_solid()
+                    && !st.chunks.get_block(bx, by + 2, bz).is_solid()
+                {
+                    respawn_pos = Some(Vec3::new(bx as f32 + 0.5, (by + 1) as f32, bz as f32 + 0.5));
+                } else {
+                    bed_cleared = true;
+                }
+            }
+            let final_pos = if let Some(pos) = respawn_pos {
+                pos
+            } else {
+                let slot = (pid.0.wrapping_sub(1)) as i32;
+                let spawn_x = map.player_spawn.origin[0] + slot * map.player_spawn.slot_step[0];
+                let spawn_z = map.player_spawn.origin[1] + slot * map.player_spawn.slot_step[1];
+                st.chunks.ensure_radius(
+                    pos_to_chunk(Vec3::new(spawn_x as f32, 0.0, spawn_z as f32)),
+                    1,
+                );
+                let sy = st.chunks.surface_y(spawn_x, spawn_z);
+                Vec3::new(spawn_x as f32 + 0.5, sy, spawn_z as f32 + 0.5)
+            };
             if let Some(survivor) = st.players.get_mut(&pid) {
                 survivor.hp = max_hp;
                 survivor.stamina = max_stamina;
+                survivor.hunger = 100.0;
                 survivor.alive = true;
                 survivor.spawn_protect_ticks = 100;
                 survivor.vy = 0.0;
+                survivor.peak_fall_vy = 0.0;
                 survivor.on_ground = true;
+                if bed_cleared {
+                    survivor.bed_pos = None;
+                }
                 if let Some(ent) = world.get_mut(survivor.entity) {
-                    ent.position = Vec3::new(spawn_x as f32 + 0.5, sy, spawn_z as f32 + 0.5);
+                    ent.position = final_pos;
                     ent.velocity = Vec3::ZERO;
                 }
             }
+            if bed_cleared {
+                st.enqueue_event_notice(
+                    pid,
+                    EVENT_NOTICE_BED,
+                    "Your bed was obstructed or missing; respawned on shore.",
+                );
+            }
+            st.enqueue_vitals_if_changed(pid);
         }
         return;
     }
@@ -1842,7 +2299,10 @@ fn step_player_status_and_movement(
     };
 
     survivor.sheltered = is_player_sheltered(&st.chunks, ent.position);
+    let armor = armor_reduction_pct(&survivor.inventory);
+    let armor_mul = 1.0 - f32::from(armor) / 100.0;
     let mut wind_push = Vec3::ZERO;
+    let mut died_cause: Option<&'static str> = None;
     if weather == WEATHER_HURRICANE && !survivor.sheltered {
         wind_push = Vec3::new(-0.95, 0.0, -0.60);
         survivor.stamina = (survivor.stamina - 3.0 * dt).max(0.0);
@@ -1853,28 +2313,43 @@ fn step_player_status_and_movement(
                 .wrapping_add(pid.0.wrapping_mul(17))
                 .is_multiple_of(80)
         {
-            survivor.hp = (survivor.hp - 9.0).max(0.0);
+            survivor.hp = (survivor.hp - 9.0 * armor_mul).max(0.0);
             survivor.debris_seq = survivor.debris_seq.wrapping_add(1);
             survivor.vy = survivor.vy.max(1.8);
+            survivor.peak_fall_vy = 0.0;
             survivor.on_ground = false;
             if survivor.hp <= 0.0 {
-                survivor.alive = false;
-                survivor.respawn_ticks = 60;
-                ent.velocity = Vec3::ZERO;
-                return;
+                died_cause = Some("struck by storm debris");
             }
         }
-        if survivor.spawn_protect_ticks == 0 && survivor.stamina <= 5.0 {
-            survivor.hp = (survivor.hp - 1.5 * dt).max(0.0);
+        if died_cause.is_none() && survivor.spawn_protect_ticks == 0 && survivor.stamina <= 5.0 {
+            survivor.hp = (survivor.hp - 1.5 * dt * armor_mul).max(0.0);
             if survivor.hp <= 0.0 {
-                survivor.alive = false;
-                survivor.respawn_ticks = 60;
-                ent.velocity = Vec3::ZERO;
-                return;
+                died_cause = Some("exhausted in the hurricane");
             }
         }
     } else {
         survivor.stamina = (survivor.stamina + 4.0 * dt).min(max_stamina);
+    }
+
+    // Hunger drain, passive HP regeneration while well-fed, and starvation damage at 0%.
+    if died_cause.is_none() {
+        let moving = input.move_x != 0 || input.move_z != 0;
+        let drain_rate = if moving { 0.10 } else { 0.05 };
+        survivor.hunger = (survivor.hunger - drain_rate * dt).max(0.0);
+        if survivor.hunger > 60.0 && survivor.hp < max_hp {
+            survivor.hp = (survivor.hp + 0.6 * dt).min(max_hp);
+        } else if survivor.hunger <= 0.0 && survivor.spawn_protect_ticks == 0 {
+            survivor.hp = (survivor.hp - 1.2 * dt).max(0.0);
+            if survivor.hp <= 0.0 {
+                died_cause = Some("starved");
+            }
+        }
+    }
+
+    if let Some(cause) = died_cause {
+        kill_player(st, world, pid, cause);
+        return;
     }
 
     let move_vec = Vec3::new(f32::from(input.move_x), 0.0, f32::from(input.move_z));
@@ -2000,16 +2475,34 @@ fn step_player_status_and_movement(
         survivor.vy -= cfg.gravity * dt;
     }
 
+    if in_water || still_deep_swim {
+        survivor.peak_fall_vy = 0.0;
+    } else if survivor.vy < survivor.peak_fall_vy {
+        survivor.peak_fall_vy = survivor.vy;
+    }
+
     let next_y = ent.position.y + survivor.vy * dt;
     let bx = ent.position.x.floor() as i32;
     let bz = ent.position.z.floor() as i32;
     let below_y = next_y.floor() as i32;
     let head_y = (next_y + PLAYER_HEIGHT - 0.001).floor() as i32;
 
+    let mut fall_died = false;
     if survivor.vy <= 0.0 && st.chunks.get_block(bx, below_y, bz).is_solid() {
+        let peak_fall = survivor.peak_fall_vy;
+        let landed_in_water = st.chunks.get_block(bx, below_y + 1, bz) == BlockId::WATER;
         ent.position.y = (below_y + 1) as f32;
         survivor.vy = 0.0;
+        survivor.peak_fall_vy = 0.0;
         survivor.on_ground = true;
+        if !landed_in_water && !in_water && peak_fall < -11.5 && survivor.spawn_protect_ticks == 0 {
+            let raw_dmg = ((-peak_fall - 11.5) * 8.0).clamp(4.0, 95.0);
+            let dmg = raw_dmg * armor_mul;
+            survivor.hp = (survivor.hp - dmg).max(0.0);
+            if survivor.hp <= 0.0 {
+                fall_died = true;
+            }
+        }
     } else if survivor.vy > 0.0 && st.chunks.get_block(bx, head_y, bz).is_solid() {
         ent.position.y = (head_y as f32 - PLAYER_HEIGHT).max(0.0);
         survivor.vy = 0.0;
@@ -2020,6 +2513,9 @@ fn step_player_status_and_movement(
     }
 
     ent.velocity = Vec3::new(step_vel_x, survivor.vy, step_vel_z);
+    if fall_died {
+        kill_player(st, world, pid, "fell from a great height");
+    }
 }
 
 const PLAYER_HEIGHT: f32 = 1.8;
@@ -2065,7 +2561,10 @@ fn initial_chest_loot(wx: i32, wz: i32) -> BTreeMap<u8, u32> {
 fn chest_in_reach(st: &SandboxState, pos: BlockPos, player_pos: Vec3, reach: f32) -> bool {
     let (wx, wy, wz) = pos;
     st.chunks.is_within_bounds(wx, wy, wz)
-        && st.chunks.get_block(wx, wy, wz) == BlockId::CHEST
+        && matches!(
+            st.chunks.get_block(wx, wy, wz),
+            BlockId::CHEST | BlockId::GRAVE
+        )
         && player_pos.distance(Vec3::new(wx as f32 + 0.5, wy as f32 + 0.5, wz as f32 + 0.5))
             <= reach
 }
@@ -2251,6 +2750,9 @@ fn apply_action(
                     *slot = slot.saturating_add(1);
                     st.enqueue_inventory_sync(pid);
                 }
+                if tool != 0 {
+                    consume_tool_durability(st, pid, tool);
+                }
                 ctx.emit(SandboxEvent::BlockChanged {
                     wx,
                     wy,
@@ -2320,9 +2822,15 @@ fn apply_action(
                 st.close_chest(pid);
                 return;
             }
-            st.chests
-                .entry(pos)
-                .or_insert_with(|| initial_chest_loot(wx, wz));
+            let block = st.chunks.get_block(wx, wy, wz);
+            if block == BlockId::CHEST {
+                st.chests
+                    .entry(pos)
+                    .or_insert_with(|| initial_chest_loot(wx, wz));
+            } else if !st.chests.contains_key(&pos) {
+                st.close_chest(pid);
+                return;
+            }
             st.set_open_chest(pid, Some(pos));
             st.enqueue_chest_sync(pid, pos);
             ctx.emit(SandboxEvent::ChestOpened {
@@ -2349,6 +2857,12 @@ fn apply_action(
                 .is_some_and(|s| s.open_chest == Some(pos));
             if !is_open || !chest_in_reach(st, pos, player_pos, cfg.reach_distance + 1.0) {
                 st.close_chest(pid);
+                return;
+            }
+            let block = st.chunks.get_block(wx, wy, wz);
+            if block == BlockId::GRAVE && to_chest {
+                st.enqueue_chest_sync(pid, pos);
+                st.enqueue_inventory_sync(pid);
                 return;
             }
             let current_rev = st.chest_revs.get(&pos).copied().unwrap_or(0);
@@ -2378,8 +2892,34 @@ fn apply_action(
                 .filter(|(_, s)| s.open_chest == Some(pos))
                 .map(|(&p, _)| p)
                 .collect();
-            for viewer in viewers {
-                st.enqueue_chest_sync(viewer, pos);
+            let grave_emptied =
+                block == BlockId::GRAVE && st.chests.get(&pos).is_none_or(BTreeMap::is_empty);
+            if grave_emptied {
+                st.chests.remove(&pos);
+                st.chest_revs.remove(&pos);
+                for viewer in viewers {
+                    st.close_chest(viewer);
+                }
+                if let Some(delta) = st.chunks.set_block(wx, wy, wz, BlockId::AIR, false) {
+                    if let Some((coord, _, _, _)) = world_to_chunk(wx, wy, wz) {
+                        st.broadcast_block_delta(coord, &delta);
+                    }
+                    let collapsed = st
+                        .chunks
+                        .collapse_unsupported(pos, cfg.max_support_distance);
+                    for msg in collapsed {
+                        if let WorldMsg::BlockDelta { wx, wy, wz, .. } = msg {
+                            ctx.emit(SandboxEvent::StructureCollapsed { wx, wy, wz });
+                            if let Some((coord, _, _, _)) = world_to_chunk(wx, wy, wz) {
+                                st.broadcast_block_delta(coord, &msg);
+                            }
+                        }
+                    }
+                }
+            } else {
+                for viewer in viewers {
+                    st.enqueue_chest_sync(viewer, pos);
+                }
             }
         }
         SandboxAction::Attack {
@@ -2512,6 +3052,9 @@ fn apply_action(
                     }
                     st.enqueue_inventory_sync(pid);
                 }
+                if eff_weapon != 0 {
+                    consume_tool_durability(st, pid, eff_weapon);
+                }
             }
         }
         SandboxAction::HarvestCarcass {
@@ -2585,9 +3128,9 @@ fn apply_action(
             }
         }
         SandboxAction::ConsumeItem { item_id } => {
-            let (heal_hp, heal_stam) = match item_id {
-                x if x == BlockId::COCONUT.0 => (22.0, 38.0),
-                ITEM_PROVISIONS => (48.0, 60.0),
+            let (heal_hp, heal_stam, heal_hunger) = match item_id {
+                x if x == BlockId::COCONUT.0 => (22.0, 38.0, 25.0),
+                ITEM_PROVISIONS => (48.0, 60.0, 55.0),
                 _ => return,
             };
             let max_hp = st.max_hp;
@@ -2596,7 +3139,7 @@ fn apply_action(
                 return;
             };
             let qty = s.inventory.get(&item_id).copied().unwrap_or(0);
-            if qty == 0 || (s.hp >= max_hp && s.stamina >= max_stamina) {
+            if qty == 0 || (s.hp >= max_hp && s.stamina >= max_stamina && s.hunger >= 99.5) {
                 return;
             }
             if qty == 1 {
@@ -2606,7 +3149,175 @@ fn apply_action(
             }
             s.hp = (s.hp + heal_hp).min(max_hp);
             s.stamina = (s.stamina + heal_stam).min(max_stamina);
+            s.hunger = (s.hunger + heal_hunger).min(100.0);
             st.enqueue_inventory_sync(pid);
+            st.enqueue_vitals_if_changed(pid);
+        }
+        SandboxAction::ToggleDoor { wx, wy, wz } => {
+            if !st.chunks.is_within_bounds(wx, wy, wz) {
+                return;
+            }
+            let target = Vec3::new(wx as f32 + 0.5, wy as f32 + 0.5, wz as f32 + 0.5);
+            if player_pos.distance(target) > cfg.reach_distance {
+                return;
+            }
+            let cur = st.chunks.get_block(wx, wy, wz);
+            let next = match cur {
+                BlockId::DOOR_CLOSED => BlockId::DOOR_OPEN,
+                BlockId::DOOR_OPEN => BlockId::DOOR_CLOSED,
+                _ => return,
+            };
+            // Collect stacked door blocks (1-tall or 2-tall doorway) matching `cur`.
+            let mut cells = vec![(wx, wy, wz)];
+            for dy in [-1, 1] {
+                let ny = wy + dy;
+                if (0..CHUNK_HEIGHT as i32).contains(&ny) && st.chunks.get_block(wx, ny, wz) == cur
+                {
+                    cells.push((wx, ny, wz));
+                }
+            }
+            if next == BlockId::DOOR_CLOSED {
+                let occupied = cells.iter().any(|&(cx, cy, cz)| {
+                    let player_in_cell = st.players.values().any(|s| {
+                        ctx.world.get(s.entity).is_some_and(|e| {
+                            let (fy, hy) = body_y_range(e.position.y);
+                            e.position.x.floor() as i32 == cx
+                                && e.position.z.floor() as i32 == cz
+                                && (fy..=hy).contains(&cy)
+                        })
+                    });
+                    let npc_in_cell = st.npcs.values().any(|n| {
+                        n.alive
+                            && ctx.world.get(n.entity).is_some_and(|e| {
+                                let (fy, hy) = body_y_range(e.position.y);
+                                e.position.x.floor() as i32 == cx
+                                    && e.position.z.floor() as i32 == cz
+                                    && (fy..=hy).contains(&cy)
+                            })
+                    });
+                    player_in_cell || npc_in_cell
+                });
+                if occupied {
+                    return;
+                }
+            }
+            for (cx, cy, cz) in cells {
+                let was_placed = st.chunks.is_placed(cx, cy, cz);
+                if let Some(delta) = st.chunks.set_block(cx, cy, cz, next, was_placed)
+                    && let Some((coord, _, _, _)) = world_to_chunk(cx, cy, cz)
+                {
+                    st.broadcast_block_delta(coord, &delta);
+                }
+            }
+        }
+        SandboxAction::Smelt { wx, wy, wz } => {
+            if !st.chunks.is_within_bounds(wx, wy, wz)
+                || st.chunks.get_block(wx, wy, wz) != BlockId::FURNACE
+            {
+                return;
+            }
+            let target = Vec3::new(wx as f32 + 0.5, wy as f32 + 0.5, wz as f32 + 0.5);
+            if player_pos.distance(target) > cfg.reach_distance {
+                return;
+            }
+            let outcome = {
+                let Some(s) = st.players.get_mut(&pid) else {
+                    return;
+                };
+                let ore = s.inventory.get(&BlockId::ORE.0).copied().unwrap_or(0);
+                let wood = s.inventory.get(&BlockId::WOOD.0).copied().unwrap_or(0);
+                let planks = s.inventory.get(&BlockId::PLANKS.0).copied().unwrap_or(0);
+                let coconuts = s.inventory.get(&BlockId::COCONUT.0).copied().unwrap_or(0);
+                if ore >= 1 && (wood >= 1 || planks >= 1) {
+                    let fuel = if wood >= 1 {
+                        BlockId::WOOD.0
+                    } else {
+                        BlockId::PLANKS.0
+                    };
+                    if ore == 1 {
+                        s.inventory.remove(&BlockId::ORE.0);
+                    } else {
+                        s.inventory.insert(BlockId::ORE.0, ore - 1);
+                    }
+                    let f_left = s.inventory.get(&fuel).copied().unwrap_or(0).saturating_sub(1);
+                    if f_left == 0 {
+                        s.inventory.remove(&fuel);
+                    } else {
+                        s.inventory.insert(fuel, f_left);
+                    }
+                    let out = s.inventory.entry(ITEM_IRON_INGOT).or_insert(0);
+                    *out = out.saturating_add(1);
+                    Some("Smelted 1 Iron Ingot")
+                } else if coconuts >= 2 {
+                    if coconuts == 2 {
+                        s.inventory.remove(&BlockId::COCONUT.0);
+                    } else {
+                        s.inventory.insert(BlockId::COCONUT.0, coconuts - 2);
+                    }
+                    let out = s.inventory.entry(ITEM_PROVISIONS).or_insert(0);
+                    *out = out.saturating_add(1);
+                    Some("Cooked 1 Provisions")
+                } else {
+                    None
+                }
+            };
+            if let Some(msg) = outcome {
+                st.enqueue_inventory_sync(pid);
+                st.enqueue_event_notice(pid, EVENT_NOTICE_SMELT, msg);
+            } else {
+                st.enqueue_event_notice(
+                    pid,
+                    EVENT_NOTICE_SMELT,
+                    "Furnace needs 1 Ore + 1 Wood/Planks, or 2 Coconuts",
+                );
+            }
+        }
+        SandboxAction::SetBed { wx, wy, wz } => {
+            if !st.chunks.is_within_bounds(wx, wy, wz)
+                || st.chunks.get_block(wx, wy, wz) != BlockId::BED
+            {
+                return;
+            }
+            let target = Vec3::new(wx as f32 + 0.5, wy as f32 + 0.5, wz as f32 + 0.5);
+            if player_pos.distance(target) > cfg.reach_distance {
+                return;
+            }
+            if let Some(s) = st.players.get_mut(&pid) {
+                s.bed_pos = Some((wx, wy, wz));
+            }
+            st.enqueue_vitals_if_changed(pid);
+            st.enqueue_event_notice(
+                pid,
+                EVENT_NOTICE_BED,
+                format!("Respawn bed set at ({wx}, {wy}, {wz})"),
+            );
+        }
+        SandboxAction::SendChat { len, bytes } => {
+            let Some(text) = sanitize_chat_text(&bytes, len) else {
+                return;
+            };
+            let now = st.tick_counter;
+            let (sender, allowed) = {
+                let Some(s) = st.players.get_mut(&pid) else {
+                    return;
+                };
+                if s.last_chat_tick != 0 && now.saturating_sub(s.last_chat_tick) < CHAT_COOLDOWN_TICKS
+                {
+                    (s.display_name.clone(), false)
+                } else {
+                    s.last_chat_tick = now;
+                    (s.display_name.clone(), true)
+                }
+            };
+            if allowed {
+                st.broadcast_chat(pid, sender, text);
+            } else {
+                st.enqueue_event_notice(
+                    pid,
+                    EVENT_NOTICE_RATE_LIMIT,
+                    "Slow down! Chat is rate-limited.",
+                );
+            }
         }
     }
 }
@@ -3631,8 +4342,8 @@ mod tests {
             "never refilled"
         );
 
-        // Any schema version != 6 is rejected (no legacy migrations).
-        for bad_ver in [3u32, 4, 5, 7] {
+        // Unsupported schema versions are rejected (only v6 migration and v7 current are accepted).
+        for bad_ver in [3u32, 4, 5, 8] {
             let mut bad = sim.state.to_world_save(&sim.world);
             bad.schema_version = bad_ver;
             let err = WorldSave::decode(&bitcode::encode(&bad)).unwrap_err();
@@ -4391,7 +5102,7 @@ mod tests {
                 ..Default::default()
             },
         )]));
-        assert!((sim.state.players[&p1].hp - 62.0).abs() < 0.01);
+        assert!((sim.state.players[&p1].hp - 62.0).abs() < 0.05);
         assert_eq!(
             sim.state.players[&p1].inventory.get(&BlockId::COCONUT.0),
             Some(&1)
@@ -4790,5 +5501,309 @@ mod tests {
             BlockId::PLANKS,
             "dirty chunk block must be preserved verbatim"
         );
+    }
+
+    #[test]
+    fn phase3_doors_furnace_bed_fall_armor_durability_and_grave_recovery() {
+        let mut sim =
+            Sim::<SandboxRules>::new(&MapData::default(), SandboxConfig::test_fixture(), 19, 20);
+        let p1 = PlayerId(1);
+        sim.join(p1, &JoinData { name: "Blackbeard".into() });
+        sim.tick(BTreeMap::new());
+        let pos = sim.world.get(sim.state.players[&p1].entity).unwrap().position;
+        let bx = pos.x.floor() as i32;
+        let by = pos.y.floor() as i32;
+        let bz = pos.z.floor() as i32;
+        sim.state.chunks.ensure_radius(pos_to_chunk(pos), 1);
+
+        // 1. Support distance + Doors: stacked 2-tall door toggles together, preserves placed bit,
+        //    and refuses to close when player stands inside the doorway.
+        let door_x = bx + 2;
+        sim.state.chunks.set_block(door_x, by - 1, bz, BlockId::STONE, false);
+        sim.state.chunks.set_block(door_x, by, bz, BlockId::DOOR_CLOSED, true);
+        sim.state.chunks.set_block(door_x, by + 1, bz, BlockId::DOOR_CLOSED, true);
+        assert_eq!(sim.state.chunks.support_distance(door_x, by, bz, 6), Some(1));
+        sim.tick(BTreeMap::from([(
+            p1,
+            SandboxInput {
+                action_seq: 1,
+                action: SandboxAction::ToggleDoor {
+                    wx: door_x,
+                    wy: by,
+                    wz: bz,
+                },
+                ..Default::default()
+            },
+        )]));
+        assert_eq!(sim.state.chunks.get_block(door_x, by, bz), BlockId::DOOR_OPEN);
+        assert_eq!(sim.state.chunks.get_block(door_x, by + 1, bz), BlockId::DOOR_OPEN);
+        assert!(sim.state.chunks.is_placed(door_x, by, bz));
+        // Support remains intact while door is open (is_load_bearing).
+        assert_eq!(sim.state.chunks.support_distance(door_x, by + 1, bz, 6), Some(2));
+
+        // 2. Furnace smelting: 1 ORE + 1 WOOD -> 1 IRON_INGOT.
+        let furn_x = bx - 2;
+        sim.state.chunks.set_block(furn_x, by - 1, bz, BlockId::STONE, false);
+        sim.state.chunks.set_block(furn_x, by, bz, BlockId::FURNACE, true);
+        sim.state
+            .players
+            .get_mut(&p1)
+            .unwrap()
+            .inventory
+            .insert(BlockId::ORE.0, 1);
+        sim.tick(BTreeMap::from([(
+            p1,
+            SandboxInput {
+                action_seq: 2,
+                action: SandboxAction::Smelt {
+                    wx: furn_x,
+                    wy: by,
+                    wz: bz,
+                },
+                ..Default::default()
+            },
+        )]));
+        assert_eq!(
+            sim.state.players[&p1].inventory.get(&ITEM_IRON_INGOT),
+            Some(&1)
+        );
+
+        // 3. Bed respawn binding.
+        let bed_x = bx;
+        let bed_z = bz + 2;
+        sim.state.chunks.set_block(bed_x, by - 1, bed_z, BlockId::STONE, false);
+        sim.state.chunks.set_block(bed_x, by, bed_z, BlockId::BED, true);
+        sim.state.chunks.set_block(bed_x, by + 1, bed_z, BlockId::AIR, false);
+        sim.state.chunks.set_block(bed_x, by + 2, bed_z, BlockId::AIR, false);
+        sim.tick(BTreeMap::from([(
+            p1,
+            SandboxInput {
+                action_seq: 3,
+                action: SandboxAction::SetBed {
+                    wx: bed_x,
+                    wy: by,
+                    wz: bed_z,
+                },
+                ..Default::default()
+            },
+        )]));
+        assert_eq!(sim.state.players[&p1].bed_pos, Some((bed_x, by, bed_z)));
+
+        // 4. Fall damage mitigated by iron armor (40% DR).
+        sim.state.players.get_mut(&p1).unwrap().spawn_protect_ticks = 0;
+        sim.state
+            .players
+            .get_mut(&p1)
+            .unwrap()
+            .inventory
+            .insert(ITEM_IRON_ARMOR, 1);
+        assert_eq!(armor_reduction_pct(&sim.state.players[&p1].inventory), 40);
+        sim.state.players.get_mut(&p1).unwrap().peak_fall_vy = -16.5;
+        sim.state.players.get_mut(&p1).unwrap().vy = -16.5;
+        sim.state.players.get_mut(&p1).unwrap().on_ground = false;
+        let ent = sim.state.players[&p1].entity;
+        sim.world.get_mut(ent).unwrap().position.y = by as f32 + 0.1;
+        sim.state.chunks.set_block(bx, by - 1, bz, BlockId::STONE, false);
+        sim.tick(BTreeMap::new());
+        // Raw damage = (16.5 - 11.5) * 8.0 = 40.0; with 40% armor -> 24.0 damage => ~76 HP.
+        assert!(
+            sim.state.players[&p1].hp < 80.0 && sim.state.players[&p1].hp > 70.0,
+            "expected armor-mitigated fall damage, got hp={}",
+            sim.state.players[&p1].hp
+        );
+
+        // 5. Death spawns GRAVE, empties inventory, respawns at bed, and emptying grave removes block.
+        sim.state.players.get_mut(&p1).unwrap().hp = 1.0;
+        sim.state.players.get_mut(&p1).unwrap().hunger = 0.0;
+        for _ in 0..30 {
+            sim.tick(BTreeMap::new());
+            if !sim.state.players[&p1].alive {
+                break;
+            }
+        }
+        assert!(!sim.state.players[&p1].alive, "starvation must kill player");
+        assert!(sim.state.players[&p1].inventory.is_empty(), "inventory moved to grave");
+        let grave_pos = *sim
+            .state
+            .chests
+            .keys()
+            .find(|&&(gx, gy, gz)| sim.state.chunks.get_block(gx, gy, gz) == BlockId::GRAVE)
+            .expect("grave block placed");
+        assert!(sim.state.chests[&grave_pos].contains_key(&ITEM_IRON_INGOT));
+
+        // Wait for respawn -> lands on bed with full hunger.
+        for _ in 0..65 {
+            sim.tick(BTreeMap::new());
+            if sim.state.players[&p1].alive {
+                break;
+            }
+        }
+        assert!(sim.state.players[&p1].alive);
+        let rpos = sim.world.get(ent).unwrap().position;
+        assert_eq!(rpos.x.floor() as i32, bed_x);
+        assert_eq!(rpos.z.floor() as i32, bed_z);
+        assert!(sim.state.players[&p1].hunger >= 99.0);
+
+        // Walk next to grave, open it, verify deposit is rejected, then withdraw all -> grave disappears.
+        sim.world.get_mut(ent).unwrap().position =
+            Vec3::new(grave_pos.0 as f32 + 0.5, grave_pos.1 as f32, grave_pos.2 as f32 + 1.5);
+        sim.tick(BTreeMap::from([(
+            p1,
+            SandboxInput {
+                action_seq: 4,
+                action: SandboxAction::OpenChest {
+                    wx: grave_pos.0,
+                    wy: grave_pos.1,
+                    wz: grave_pos.2,
+                    ticket: 7,
+                },
+                ..Default::default()
+            },
+        )]));
+        let items_in_grave: Vec<(u8, u32)> = sim.state.chests[&grave_pos]
+            .iter()
+            .map(|(&k, &v)| (k, v))
+            .collect();
+        for (idx, (item, qty)) in items_in_grave.into_iter().enumerate() {
+            let seq = 5u16 + idx as u16;
+            let rev = sim.state.chest_revs.get(&grave_pos).copied().unwrap_or(0);
+            sim.tick(BTreeMap::from([(
+                p1,
+                SandboxInput {
+                    action_seq: seq,
+                    action: SandboxAction::ChestTransfer {
+                        wx: grave_pos.0,
+                        wy: grave_pos.1,
+                        wz: grave_pos.2,
+                        item,
+                        qty,
+                        to_chest: false,
+                        rev,
+                    },
+                    ..Default::default()
+                },
+            )]));
+        }
+        assert_eq!(
+            sim.state.chunks.get_block(grave_pos.0, grave_pos.1, grave_pos.2),
+            BlockId::AIR,
+            "emptied grave must disappear"
+        );
+        assert!(!sim.state.chests.contains_key(&grave_pos));
+    }
+
+    #[test]
+    fn phase4_chat_rate_limit_sanitization_and_roster() {
+        let mut sim =
+            Sim::<SandboxRules>::new(&MapData::default(), SandboxConfig::test_fixture(), 23, 20);
+        let p1 = PlayerId(1);
+        let p2 = PlayerId(2);
+        sim.join(p1, &JoinData { name: "".into() });
+        sim.join(p2, &JoinData { name: "Anne\nBonny".into() });
+        assert_eq!(sim.state.players[&p1].display_name, "Pirate #1");
+        assert_eq!(sim.state.players[&p2].display_name, "AnneBonny");
+        let _ = sim.state.pending_payloads.get_mut(&p1).map(std::mem::take);
+        let _ = sim.state.pending_payloads.get_mut(&p2).map(std::mem::take);
+
+        let mut bytes = [0u8; MAX_CHAT_BYTES];
+        let msg = b"Ahoy\x07 matey!";
+        bytes[..msg.len()].copy_from_slice(msg);
+        sim.tick(BTreeMap::from([(
+            p2,
+            SandboxInput {
+                action_seq: 1,
+                action: SandboxAction::SendChat {
+                    len: msg.len() as u8,
+                    bytes,
+                },
+                ..Default::default()
+            },
+        )]));
+        let p1_msgs: Vec<WorldMsg> = sim
+            .state
+            .pending_payloads
+            .get_mut(&p1)
+            .map(std::mem::take)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|b| WorldMsg::decode(&b).ok())
+            .collect();
+        assert!(p1_msgs.iter().any(|m| matches!(
+            m,
+            WorldMsg::ChatMessage { sender_name, text, .. }
+            if sender_name == "AnneBonny" && text == "Ahoy matey!"
+        )));
+
+        // Immediate second chat is rate-limited.
+        let _ = sim.state.pending_payloads.get_mut(&p2).map(std::mem::take);
+        sim.tick(BTreeMap::from([(
+            p2,
+            SandboxInput {
+                action_seq: 2,
+                action: SandboxAction::SendChat {
+                    len: msg.len() as u8,
+                    bytes,
+                },
+                ..Default::default()
+            },
+        )]));
+        let p2_msgs: Vec<WorldMsg> = sim
+            .state
+            .pending_payloads
+            .get_mut(&p2)
+            .map(std::mem::take)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|b| WorldMsg::decode(&b).ok())
+            .collect();
+        assert!(p2_msgs.iter().any(|m| matches!(
+            m,
+            WorldMsg::EventNotice { kind, .. } if *kind == EVENT_NOTICE_RATE_LIMIT
+        )));
+    }
+
+    #[test]
+    fn world_save_v6_migrates_cleanly_to_v7_defaults() {
+        #[derive(bitcode::Encode)]
+        struct LegacyPlayerV6 {
+            position: [f32; 3],
+            hp: f32,
+            stamina: f32,
+            inventory: BTreeMap<u8, u32>,
+        }
+        #[derive(bitcode::Encode)]
+        struct LegacySaveV6 {
+            schema_version: u32,
+            map_hash: u64,
+            world_seed: u64,
+            dirty_chunks: Vec<(ChunkCoord, Vec<u8>, Vec<u8>)>,
+            saved_players: BTreeMap<String, LegacyPlayerV6>,
+            chests: BTreeMap<(i32, i32, i32), BTreeMap<u8, u32>>,
+        }
+        let legacy = LegacySaveV6 {
+            schema_version: 6,
+            map_hash: 0x1234,
+            world_seed: 99,
+            dirty_chunks: Vec::new(),
+            saved_players: BTreeMap::from([(
+                "Flint".into(),
+                LegacyPlayerV6 {
+                    position: [10.0, 20.0, 30.0],
+                    hp: 85.0,
+                    stamina: 70.0,
+                    inventory: BTreeMap::from([(BlockId::WOOD.0, 12)]),
+                },
+            )]),
+            chests: BTreeMap::new(),
+        };
+        let bytes = bitcode::encode(&legacy);
+        let decoded = WorldSave::decode(&bytes).expect("v6 save must migrate cleanly to v7");
+        assert_eq!(decoded.schema_version, WorldSave::SCHEMA_VERSION);
+        let p = &decoded.saved_players["Flint"];
+        assert_eq!(p.hp, 85.0);
+        assert_eq!(p.hunger, 100.0);
+        assert_eq!(p.bed_pos, None);
+        assert!(p.tool_durability.is_empty());
+        assert_eq!(p.inventory.get(&BlockId::WOOD.0), Some(&12));
     }
 }
