@@ -242,6 +242,10 @@ mod u64_text {
 pub struct SurvivalConfig {
     #[serde(with = "u64_text")]
     pub world_seed: u64,
+    /// Percentage of legacy cave tunnel and cavern size (`0..=200`, `0` disables caves).
+    pub cave_size_pct: u16,
+    /// Percentage of legacy cave frequency across the world (`0..=100`, `0` disables caves).
+    pub cave_density_pct: u16,
     /// Legacy alias kept for config compatibility; initial & dynamic streaming uses `view_radius_chunks`.
     pub world_radius_chunks: i32,
     /// Chebyshev chunk radius streamed around each player (clamped to `1..=6`).
@@ -303,6 +307,18 @@ impl SurvivalConfig {
     pub fn validate(&self) -> Result<(), String> {
         if self.map.is_none() {
             return Err("map: missing".into());
+        }
+        if self.cave_size_pct > 200 {
+            return Err(format!(
+                "cave_size_pct must be in 0..=200 (got {})",
+                self.cave_size_pct
+            ));
+        }
+        if self.cave_density_pct > 100 {
+            return Err(format!(
+                "cave_density_pct must be in 0..=100 (got {})",
+                self.cave_density_pct
+            ));
         }
         if !(0..=8).contains(&self.world_radius_chunks) {
             return Err(format!(
@@ -877,10 +893,14 @@ impl GameRules for SurvivalRules {
     fn init(_map: &MapData, cfg: &Self::Config, _world: &mut World) -> Self::State {
         let view_radius = cfg.view_radius_chunks.clamp(1, 6);
         let max_chunks = cfg.max_chunks_per_tick.clamp(1, 8);
+        let caves = chunks::CaveConfig {
+            size_pct: cfg.cave_size_pct,
+            density_pct: cfg.cave_density_pct,
+        };
         SurvivalState {
             chunks: match &cfg.map {
-                Some(m) => ChunkWorld::empty_with_map(cfg.world_seed, m.clone()),
-                None => ChunkWorld::empty(cfg.world_seed),
+                Some(m) => ChunkWorld::empty_with_map(cfg.world_seed, m.clone()).with_caves(caves),
+                None => ChunkWorld::empty(cfg.world_seed).with_caves(caves),
             },
             players: BTreeMap::new(),
             npcs: BTreeMap::new(),
@@ -4613,7 +4633,14 @@ mod tests {
             .collect();
         assert_eq!(
             basic,
-            vec!["world_seed", "world_radius_chunks", "max_hp", "max_stamina"]
+            vec![
+                "world_seed",
+                "cave_size_pct",
+                "cave_density_pct",
+                "world_radius_chunks",
+                "max_hp",
+                "max_stamina"
+            ]
         );
 
         let rendered = toml::to_string_pretty(&cfg).expect("render SurvivalConfig");
@@ -4697,5 +4724,79 @@ mod tests {
                 });
             }
         }
+    }
+
+    #[test]
+    fn cave_config_scales_size_density_and_preserves_existing_world_saves() {
+        let seed = 42;
+        let map = SurvivalMap::test_fixture();
+        let count_cave_air = |caves: chunks::CaveConfig| -> usize {
+            let mut total = 0usize;
+            for cz in -4..=-1 {
+                for cx in -4..=-1 {
+                    let coord = ChunkCoord { cx, cz };
+                    let chunk = chunks::Chunk::generate_with_caves(coord, seed, &map, caves);
+                    for lz in 0..CHUNK_SIZE as u8 {
+                        for lx in 0..CHUNK_SIZE as u8 {
+                            let wx = cx * CHUNK_SIZE as i32 + lx as i32;
+                            let wz = cz * CHUNK_SIZE as i32 + lz as i32;
+                            let (h, _) = island_column_info(wx, wz, seed, &map);
+                            for ly in 2..h {
+                                if chunk.get(lx, ly, lz) == BlockId::AIR {
+                                    total += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            total
+        };
+
+        let disabled_density = count_cave_air(chunks::CaveConfig {
+            size_pct: 100,
+            density_pct: 0,
+        });
+        let disabled_size = count_cave_air(chunks::CaveConfig {
+            size_pct: 0,
+            density_pct: 100,
+        });
+        let default_air = count_cave_air(chunks::CaveConfig::default());
+        let legacy_air = count_cave_air(chunks::CaveConfig::LEGACY);
+
+        assert_eq!(disabled_density, 0, "cave_density_pct=0 must disable caves");
+        assert_eq!(disabled_size, 0, "cave_size_pct=0 must disable caves");
+        assert!(
+            default_air > 0,
+            "default (50%, 25%) must still generate natural caves"
+        );
+        assert!(
+            default_air < legacy_air / 3,
+            "default (50%, 25%) should be much smaller/rarer than legacy (100%, 100%): default={default_air} legacy={legacy_air}"
+        );
+
+        // WorldSave written under legacy cave settings must load cleanly under new defaults
+        // and preserve player-modified dirty chunks verbatim.
+        let mut legacy_cfg = SurvivalConfig::test_fixture();
+        legacy_cfg.cave_size_pct = 100;
+        legacy_cfg.cave_density_pct = 100;
+        let mut old_sim = Sim::<SurvivalRules>::new(&MapData::default(), legacy_cfg, seed, 20);
+        old_sim.state.chunks.ensure_chunk(ChunkCoord { cx: 0, cz: 0 });
+        old_sim.state.chunks.set_block(2, 5, 2, BlockId::PLANKS, true);
+        let save_bytes = old_sim.state.to_world_save(&old_sim.world).encode();
+
+        let new_cfg = SurvivalConfig::test_fixture();
+        assert_eq!(new_cfg.cave_size_pct, 50);
+        assert_eq!(new_cfg.cave_density_pct, 25);
+        let mut new_sim = Sim::<SurvivalRules>::new(&MapData::default(), new_cfg, seed, 20);
+        new_sim
+            .state
+            .restore_from_bytes(&save_bytes)
+            .expect("existing WorldSave must load cleanly with changed cave config");
+        assert_eq!(
+            new_sim.state.chunks.get_block(2, 5, 2),
+            BlockId::PLANKS,
+            "dirty chunk block must be preserved verbatim"
+        );
     }
 }

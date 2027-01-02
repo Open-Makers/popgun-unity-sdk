@@ -11,6 +11,26 @@ level = "basic"
 group = "World"
 
 [[setting]]
+path = "cave_size_pct"
+default = 50
+min = 0
+max = 200
+label = "Cave size (%)"
+description = "Percentage of legacy cave tunnel and cavern size (50 = half cross-section, 100 = legacy, 0 = disabled). Applies to newly generated and unmodified chunks; saved dirty chunks are preserved."
+level = "basic"
+group = "World"
+
+[[setting]]
+path = "cave_density_pct"
+default = 25
+min = 0
+max = 100
+label = "Cave density (%)"
+description = "Percentage of legacy cave frequency across the world (25 = quarter as common, 100 = legacy, 0 = disables caves). Applies to newly generated and unmodified chunks; saved dirty chunks are preserved."
+level = "basic"
+group = "World"
+
+[[setting]]
 path = "world_radius_chunks"
 default = 1
 min = 0

@@ -196,6 +196,30 @@ pub fn decode_rle(rle: &[u8]) -> Result<Vec<u8>, ChunkError> {
     Ok(out)
 }
 
+/// Server-configurable cave generation scaling (percentages of legacy baseline).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CaveConfig {
+    pub size_pct: u16,
+    pub density_pct: u16,
+}
+
+impl CaveConfig {
+    /// Legacy hardcoded cave parameters (`100%` size, `100%` density).
+    pub const LEGACY: Self = Self {
+        size_pct: 100,
+        density_pct: 100,
+    };
+}
+
+impl Default for CaveConfig {
+    fn default() -> Self {
+        Self {
+            size_pct: 50,
+            density_pct: 25,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Chunk {
     pub blocks: Vec<u8>,
@@ -206,6 +230,15 @@ pub struct Chunk {
 
 impl Chunk {
     pub fn generate(coord: ChunkCoord, seed: u64, map: &SurvivalMap) -> Self {
+        Self::generate_with_caves(coord, seed, map, CaveConfig::LEGACY)
+    }
+
+    pub fn generate_with_caves(
+        coord: ChunkCoord,
+        seed: u64,
+        map: &SurvivalMap,
+        caves: CaveConfig,
+    ) -> Self {
         let mut blocks = vec![BlockId::AIR.0; CHUNK_VOLUME];
         for lz in 0..CHUNK_SIZE as u8 {
             for lx in 0..CHUNK_SIZE as u8 {
@@ -224,7 +257,7 @@ impl Chunk {
                 for ly in 0..=h {
                     let id = if ly == 0 {
                         BlockId::BEDROCK
-                    } else if is_cave_air(wx, ly, wz, h, min_neighbor_h, biome, seed, map) {
+                    } else if is_cave_air(wx, ly, wz, h, min_neighbor_h, biome, seed, map, caves) {
                         BlockId::AIR
                     } else if biome == IslandBiome::CoralReef && ly == h {
                         if hash_coords(wx, 31, wz, seed) % 5 <= 2 {
@@ -501,6 +534,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), ChunkError> {
 pub struct ChunkWorld {
     pub world_seed: u64,
     pub radius_chunks: i32,
+    pub caves: CaveConfig,
     map: Option<Arc<SurvivalMap>>,
     chunks: BTreeMap<ChunkCoord, Chunk>,
 }
@@ -520,6 +554,7 @@ impl ChunkWorld {
         Self {
             world_seed,
             radius_chunks: 0,
+            caves: CaveConfig::default(),
             map: None,
             chunks: BTreeMap::new(),
         }
@@ -530,6 +565,7 @@ impl ChunkWorld {
         Self {
             world_seed,
             radius_chunks: 0,
+            caves: CaveConfig::default(),
             map: Some(map),
             chunks: BTreeMap::new(),
         }
@@ -537,19 +573,31 @@ impl ChunkWorld {
 
     pub fn new(world_seed: u64, radius_chunks: i32, map: Arc<SurvivalMap>) -> Self {
         let r = radius_chunks.clamp(0, 8);
+        let caves = CaveConfig::default();
         let mut chunks = BTreeMap::new();
         for cz in -r..=r {
             for cx in -r..=r {
                 let coord = ChunkCoord { cx, cz };
-                chunks.insert(coord, Chunk::generate(coord, world_seed, &map));
+                chunks.insert(
+                    coord,
+                    Chunk::generate_with_caves(coord, world_seed, &map, caves),
+                );
             }
         }
         Self {
             world_seed,
             radius_chunks: r,
+            caves,
             map: Some(map),
             chunks,
         }
+    }
+
+    /// Configures cave generation scaling and evicts non-dirty chunks so future generation uses it.
+    pub fn with_caves(mut self, caves: CaveConfig) -> Self {
+        self.caves = caves;
+        self.chunks.retain(|_, c| c.dirty);
+        self
     }
 
     pub fn map(&self) -> Option<&SurvivalMap> {
@@ -568,9 +616,11 @@ impl ChunkWorld {
         let Some(map) = &self.map else {
             return;
         };
+        let seed = self.world_seed;
+        let caves = self.caves;
         self.chunks
             .entry(coord)
-            .or_insert_with(|| Chunk::generate(coord, self.world_seed, map));
+            .or_insert_with(|| Chunk::generate_with_caves(coord, seed, map, caves));
     }
 
     /// Ensures all chunks within Chebyshev `radius` of `center` are loaded.
@@ -1264,7 +1314,11 @@ fn is_cave_air(
     biome: IslandBiome,
     seed: u64,
     map: &SurvivalMap,
+    caves: CaveConfig,
 ) -> bool {
+    if caves.density_pct == 0 || caves.size_pct == 0 {
+        return false;
+    }
     // Keep bedrock (`y=0`) and stone floor (`y=1`) intact, and never carve the top surface block
     // (`ly == h`) so `ground_surface_y` always matches unloaded `island_ground_y`.
     if ly <= 1 || ly >= h {
@@ -1299,11 +1353,31 @@ fn is_cave_air(
     }
 
     let wy = ly as i32;
+    let ramp = if caves.density_pct >= 100 {
+        40u64
+    } else {
+        let reg = trilinear_noise(wx, wy, wz, 32, seed ^ 0xC4FE_4444, 1000);
+        let gate = 700u64.saturating_sub(u64::from(caves.density_pct) * 4);
+        if reg <= gate {
+            return false;
+        }
+        (reg - gate).min(40)
+    };
+
+    // Tunnel cross-section is 2D (`n1` x `n2`), so scale linear half-band by `sqrt(size_pct)`.
+    // At `(100, 100)`, `size_linear == 1000`, `band == 120`, and `cavern_thresh == 745` (exact legacy).
+    let size_linear = (u64::from(caves.size_pct) * 10_000).isqrt();
+    let band = (120 * size_linear * ramp) / 40_000;
     let n1 = trilinear_noise(wx, wy * 2, wz, 10, seed ^ 0xC4FE_1111, 1000);
     let n2 = trilinear_noise(wx, wy * 2, wz, 10, seed ^ 0xC4FE_2222, 1000);
-    let tunnel = n1.abs_diff(500) < 120 && n2.abs_diff(500) < 120;
-    let cavern = ly <= SEA_LEVEL.saturating_sub(10)
-        && trilinear_noise(wx, wy * 2, wz, 14, seed ^ 0xC4FE_3333, 1000) > 745;
+    let tunnel = band > 0 && n1.abs_diff(500) < band && n2.abs_diff(500) < band;
+
+    let cavern_scale = 600 + (400 * size_linear) / 1000;
+    let cavern_span = (255 * cavern_scale * ramp) / 40_000;
+    let cavern_thresh = 1000u64.saturating_sub(cavern_span);
+    let cavern = cavern_span > 0
+        && ly <= SEA_LEVEL.saturating_sub(10)
+        && trilinear_noise(wx, wy * 2, wz, 14, seed ^ 0xC4FE_3333, 1000) > cavern_thresh;
     tunnel || cavern
 }
 
