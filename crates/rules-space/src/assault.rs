@@ -42,6 +42,8 @@ pub struct AssaultConfig {
     pub round_reset_secs: f32,
     pub resupply_range: f32,
     pub missile_ammo: u8,
+    /// Client SDK bots (Easy/Normal) speed cap within engage range of an enemy human; 0 = off.
+    pub bot_near_human_max_speed: f32,
     pub torpedo: TorpedoConfig,
     pub flak: FlakConfig,
     pub subsystems: SubsystemStats,
@@ -149,6 +151,12 @@ impl AssaultConfig {
         pos("assault.match_secs", self.match_secs)?;
         non_neg("assault.round_reset_secs", self.round_reset_secs)?;
         non_neg("assault.resupply_range", self.resupply_range)?;
+        range(
+            "assault.bot_near_human_max_speed",
+            self.bot_near_human_max_speed,
+            0.0,
+            1000.0,
+        )?;
 
         let t = &self.torpedo;
         pos("assault.torpedo.cooldown", t.cooldown)?;

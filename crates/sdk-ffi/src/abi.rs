@@ -64,6 +64,13 @@ pub struct PopgunObstacle {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PopgunFpsAabb {
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PopgunMobaHud {
     pub gold: u32,                    // 0..4
     pub xp: u32,                      // 4..8

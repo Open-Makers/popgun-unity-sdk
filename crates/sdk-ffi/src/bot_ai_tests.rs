@@ -2587,3 +2587,69 @@ fn carriers_interceptor_missile_depletion_laser_fallback_and_refill() {
         "interceptor should fire again after server refills ammo"
     );
 }
+
+#[test]
+fn carriers_bot_near_enemy_human_obeys_server_speed_setting() {
+    use rules_space::{KIND_FIGHTER, KIND_TORPEDO, TEAM_AURORA, TEAM_BASTION};
+
+    let dt = 1.0 / 30.0;
+    let human_owner = 99;
+    let run = |human_x: f32, difficulty: BotDifficulty, setting: Option<f64>| -> (bool, f32) {
+        let mut cfg = test_carriers_config();
+        let assault = cfg["assault"].as_table_mut().expect("assault table");
+        match setting {
+            Some(v) => assault.insert("bot_near_human_max_speed".into(), v.into()),
+            None => assault.remove("bot_near_human_max_speed"),
+        };
+        let mut ai = SpaceBotAi::new(1);
+        ai.sync_server_state(Some((8, 3)), Some(&cfg));
+        ai.clear_launch_phase();
+        let me = mk_unit(1, [0.0, 0.0, 0.0], TEAM_BASTION, KIND_FIGHTER);
+        let torp = mk_unit(2, [600.0, 0.0, 0.0], TEAM_AURORA, KIND_TORPEDO);
+        let mut human = mk_unit(3, [0.0, 0.0, human_x], TEAM_AURORA, KIND_FIGHTER);
+        human.owner = human_owner;
+        let mut boosted = false;
+        for t in 1..=90u32 {
+            let (inp, _) = ai.step(
+                dt,
+                1,
+                Some(human_owner),
+                difficulty,
+                t,
+                30,
+                t,
+                &[me, torp, human],
+                test_map(),
+            );
+            boosted |= (inp.buttons & BTN_BOOST) != 0;
+        }
+        (boosted, ai.cmd_speed())
+    };
+    use BotDifficulty::{Easy, Hard, Normal};
+
+    let (boost, speed) = run(1000.0, Normal, Some(95.0));
+    assert!(
+        !boost && speed <= 95.5,
+        "default cap: boost={boost} speed={speed:.1}"
+    );
+    let (boost, speed) = run(1000.0, Normal, Some(70.0));
+    assert!(
+        !boost && speed <= 70.5,
+        "custom cap: boost={boost} speed={speed:.1}"
+    );
+    let (boost, speed) = run(1000.0, Easy, Some(120.0));
+    assert!(
+        !boost && speed <= 85.5,
+        "Easy keeps 85 cap: boost={boost} speed={speed:.1}"
+    );
+    assert!(
+        run(3000.0, Normal, Some(95.0)).0,
+        "far from human keeps intercept boost"
+    );
+    assert!(run(1000.0, Normal, Some(0.0)).0, "0 disables the cap");
+    assert!(
+        run(1000.0, Normal, None).0,
+        "missing key (old server) disables the cap"
+    );
+    assert!(run(1000.0, Hard, Some(95.0)).0, "Hard ignores the cap");
+}

@@ -882,7 +882,12 @@ impl SandboxState {
             if qty > 0
                 && let Some(max_d) = tool_max_durability(item)
             {
-                let cur = s.tool_durability.get(&item).copied().unwrap_or(max_d).min(max_d);
+                let cur = s
+                    .tool_durability
+                    .get(&item)
+                    .copied()
+                    .unwrap_or(max_d)
+                    .min(max_d);
                 durability.push((item, cur, max_d));
             }
         }
@@ -2183,12 +2188,12 @@ fn kill_player(st: &mut SandboxState, world: &mut World, pid: PlayerId, cause: &
     };
 
     let mut grave_coords = None;
-    if has_loot
-        && let Some(pos) = death_pos
-    {
+    if has_loot && let Some(pos) = death_pos {
         st.chunks.ensure_radius(pos_to_chunk(pos), 1);
         if let Some(gpos) = find_grave_pos(st, pos)
-            && let Some(delta) = st.chunks.set_block(gpos.0, gpos.1, gpos.2, BlockId::GRAVE, false)
+            && let Some(delta) = st
+                .chunks
+                .set_block(gpos.0, gpos.1, gpos.2, BlockId::GRAVE, false)
         {
             if let Some(s) = st.players.get_mut(&pid) {
                 let dropped = std::mem::take(&mut s.inventory);
@@ -2247,7 +2252,8 @@ fn step_player_status_and_movement(
                     && !st.chunks.get_block(bx, by + 1, bz).is_solid()
                     && !st.chunks.get_block(bx, by + 2, bz).is_solid()
                 {
-                    respawn_pos = Some(Vec3::new(bx as f32 + 0.5, (by + 1) as f32, bz as f32 + 0.5));
+                    respawn_pos =
+                        Some(Vec3::new(bx as f32 + 0.5, (by + 1) as f32, bz as f32 + 0.5));
                 } else {
                     bed_cleared = true;
                 }
@@ -3239,7 +3245,12 @@ fn apply_action(
                     } else {
                         s.inventory.insert(BlockId::ORE.0, ore - 1);
                     }
-                    let f_left = s.inventory.get(&fuel).copied().unwrap_or(0).saturating_sub(1);
+                    let f_left = s
+                        .inventory
+                        .get(&fuel)
+                        .copied()
+                        .unwrap_or(0)
+                        .saturating_sub(1);
                     if f_left == 0 {
                         s.inventory.remove(&fuel);
                     } else {
@@ -3301,7 +3312,8 @@ fn apply_action(
                 let Some(s) = st.players.get_mut(&pid) else {
                     return;
                 };
-                if s.last_chat_tick != 0 && now.saturating_sub(s.last_chat_tick) < CHAT_COOLDOWN_TICKS
+                if s.last_chat_tick != 0
+                    && now.saturating_sub(s.last_chat_tick) < CHAT_COOLDOWN_TICKS
                 {
                     (s.display_name.clone(), false)
                 } else {
@@ -5508,9 +5520,18 @@ mod tests {
         let mut sim =
             Sim::<SandboxRules>::new(&MapData::default(), SandboxConfig::test_fixture(), 19, 20);
         let p1 = PlayerId(1);
-        sim.join(p1, &JoinData { name: "Blackbeard".into() });
+        sim.join(
+            p1,
+            &JoinData {
+                name: "Blackbeard".into(),
+            },
+        );
         sim.tick(BTreeMap::new());
-        let pos = sim.world.get(sim.state.players[&p1].entity).unwrap().position;
+        let pos = sim
+            .world
+            .get(sim.state.players[&p1].entity)
+            .unwrap()
+            .position;
         let bx = pos.x.floor() as i32;
         let by = pos.y.floor() as i32;
         let bz = pos.z.floor() as i32;
@@ -5519,10 +5540,19 @@ mod tests {
         // 1. Support distance + Doors: stacked 2-tall door toggles together, preserves placed bit,
         //    and refuses to close when player stands inside the doorway.
         let door_x = bx + 2;
-        sim.state.chunks.set_block(door_x, by - 1, bz, BlockId::STONE, false);
-        sim.state.chunks.set_block(door_x, by, bz, BlockId::DOOR_CLOSED, true);
-        sim.state.chunks.set_block(door_x, by + 1, bz, BlockId::DOOR_CLOSED, true);
-        assert_eq!(sim.state.chunks.support_distance(door_x, by, bz, 6), Some(1));
+        sim.state
+            .chunks
+            .set_block(door_x, by - 1, bz, BlockId::STONE, false);
+        sim.state
+            .chunks
+            .set_block(door_x, by, bz, BlockId::DOOR_CLOSED, true);
+        sim.state
+            .chunks
+            .set_block(door_x, by + 1, bz, BlockId::DOOR_CLOSED, true);
+        assert_eq!(
+            sim.state.chunks.support_distance(door_x, by, bz, 6),
+            Some(1)
+        );
         sim.tick(BTreeMap::from([(
             p1,
             SandboxInput {
@@ -5535,16 +5565,29 @@ mod tests {
                 ..Default::default()
             },
         )]));
-        assert_eq!(sim.state.chunks.get_block(door_x, by, bz), BlockId::DOOR_OPEN);
-        assert_eq!(sim.state.chunks.get_block(door_x, by + 1, bz), BlockId::DOOR_OPEN);
+        assert_eq!(
+            sim.state.chunks.get_block(door_x, by, bz),
+            BlockId::DOOR_OPEN
+        );
+        assert_eq!(
+            sim.state.chunks.get_block(door_x, by + 1, bz),
+            BlockId::DOOR_OPEN
+        );
         assert!(sim.state.chunks.is_placed(door_x, by, bz));
         // Support remains intact while door is open (is_load_bearing).
-        assert_eq!(sim.state.chunks.support_distance(door_x, by + 1, bz, 6), Some(2));
+        assert_eq!(
+            sim.state.chunks.support_distance(door_x, by + 1, bz, 6),
+            Some(2)
+        );
 
         // 2. Furnace smelting: 1 ORE + 1 WOOD -> 1 IRON_INGOT.
         let furn_x = bx - 2;
-        sim.state.chunks.set_block(furn_x, by - 1, bz, BlockId::STONE, false);
-        sim.state.chunks.set_block(furn_x, by, bz, BlockId::FURNACE, true);
+        sim.state
+            .chunks
+            .set_block(furn_x, by - 1, bz, BlockId::STONE, false);
+        sim.state
+            .chunks
+            .set_block(furn_x, by, bz, BlockId::FURNACE, true);
         sim.state
             .players
             .get_mut(&p1)
@@ -5571,10 +5614,18 @@ mod tests {
         // 3. Bed respawn binding.
         let bed_x = bx;
         let bed_z = bz + 2;
-        sim.state.chunks.set_block(bed_x, by - 1, bed_z, BlockId::STONE, false);
-        sim.state.chunks.set_block(bed_x, by, bed_z, BlockId::BED, true);
-        sim.state.chunks.set_block(bed_x, by + 1, bed_z, BlockId::AIR, false);
-        sim.state.chunks.set_block(bed_x, by + 2, bed_z, BlockId::AIR, false);
+        sim.state
+            .chunks
+            .set_block(bed_x, by - 1, bed_z, BlockId::STONE, false);
+        sim.state
+            .chunks
+            .set_block(bed_x, by, bed_z, BlockId::BED, true);
+        sim.state
+            .chunks
+            .set_block(bed_x, by + 1, bed_z, BlockId::AIR, false);
+        sim.state
+            .chunks
+            .set_block(bed_x, by + 2, bed_z, BlockId::AIR, false);
         sim.tick(BTreeMap::from([(
             p1,
             SandboxInput {
@@ -5603,7 +5654,9 @@ mod tests {
         sim.state.players.get_mut(&p1).unwrap().on_ground = false;
         let ent = sim.state.players[&p1].entity;
         sim.world.get_mut(ent).unwrap().position.y = by as f32 + 0.1;
-        sim.state.chunks.set_block(bx, by - 1, bz, BlockId::STONE, false);
+        sim.state
+            .chunks
+            .set_block(bx, by - 1, bz, BlockId::STONE, false);
         sim.tick(BTreeMap::new());
         // Raw damage = (16.5 - 11.5) * 8.0 = 40.0; with 40% armor -> 24.0 damage => ~76 HP.
         assert!(
@@ -5622,7 +5675,10 @@ mod tests {
             }
         }
         assert!(!sim.state.players[&p1].alive, "starvation must kill player");
-        assert!(sim.state.players[&p1].inventory.is_empty(), "inventory moved to grave");
+        assert!(
+            sim.state.players[&p1].inventory.is_empty(),
+            "inventory moved to grave"
+        );
         let grave_pos = *sim
             .state
             .chests
@@ -5645,8 +5701,11 @@ mod tests {
         assert!(sim.state.players[&p1].hunger >= 99.0);
 
         // Walk next to grave, open it, verify deposit is rejected, then withdraw all -> grave disappears.
-        sim.world.get_mut(ent).unwrap().position =
-            Vec3::new(grave_pos.0 as f32 + 0.5, grave_pos.1 as f32, grave_pos.2 as f32 + 1.5);
+        sim.world.get_mut(ent).unwrap().position = Vec3::new(
+            grave_pos.0 as f32 + 0.5,
+            grave_pos.1 as f32,
+            grave_pos.2 as f32 + 1.5,
+        );
         sim.tick(BTreeMap::from([(
             p1,
             SandboxInput {
@@ -5685,7 +5744,9 @@ mod tests {
             )]));
         }
         assert_eq!(
-            sim.state.chunks.get_block(grave_pos.0, grave_pos.1, grave_pos.2),
+            sim.state
+                .chunks
+                .get_block(grave_pos.0, grave_pos.1, grave_pos.2),
             BlockId::AIR,
             "emptied grave must disappear"
         );
@@ -5699,7 +5760,12 @@ mod tests {
         let p1 = PlayerId(1);
         let p2 = PlayerId(2);
         sim.join(p1, &JoinData { name: "".into() });
-        sim.join(p2, &JoinData { name: "Anne\nBonny".into() });
+        sim.join(
+            p2,
+            &JoinData {
+                name: "Anne\nBonny".into(),
+            },
+        );
         assert_eq!(sim.state.players[&p1].display_name, "Pirate #1");
         assert_eq!(sim.state.players[&p2].display_name, "AnneBonny");
         let _ = sim.state.pending_payloads.get_mut(&p1).map(std::mem::take);

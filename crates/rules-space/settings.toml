@@ -218,6 +218,16 @@ group = "Survivability"
 min = 0.0
 max = 5.0
 
+[[setting]]
+path = "assault.bot_near_human_max_speed"
+default = 95.0
+label = "Bot speed near player (m/s)"
+description = "Client SDK bots on Easy/Normal stop boosting and cap speed to this value within 1500 m of the enemy player hosting them (Easy also caps at 85). Values below 40 act as 40. 0 disables. Not enforced by the server."
+level = "advanced"
+group = "Bots"
+min = 0.0
+max = 1000.0
+
 # ---- Weapons ----
 
 [[setting]]

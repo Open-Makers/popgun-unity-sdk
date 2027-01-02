@@ -88,6 +88,44 @@ namespace Popgun.Sdk.Tests
         }
 
         [Test]
+        public void CarrierYawConversionMatchesServerBowAxis()
+        {
+            Assert.AreEqual(0f, PopgunCoords.CarrierYawRadToUnityDegrees(0f), 1e-4f);
+            Assert.AreEqual(90f, PopgunCoords.CarrierYawRadToUnityDegrees(Mathf.PI * 0.5f), 1e-4f);
+            Assert.AreEqual(180f, PopgunCoords.CarrierYawRadToUnityDegrees(Mathf.PI), 1e-4f);
+
+            Vector3 bow0 = PopgunCoords.CarrierYawRadToUnityRotation(0f) * Vector3.forward;
+            Vector3 bowHalfPi = PopgunCoords.CarrierYawRadToUnityRotation(Mathf.PI * 0.5f) * Vector3.forward;
+            Vector3 bowPi = PopgunCoords.CarrierYawRadToUnityRotation(Mathf.PI) * Vector3.forward;
+
+            Assert.AreEqual(0f, Vector3.Distance(Vector3.forward, bow0), 1e-4f);
+            Assert.AreEqual(0f, Vector3.Distance(Vector3.right, bowHalfPi), 1e-4f);
+            Assert.AreEqual(0f, Vector3.Distance(Vector3.back, bowPi), 1e-4f);
+        }
+
+        [Test]
+        public void GetConfigF64AndCarrierPoseGuardsHandleEdgeCases()
+        {
+            var go = new GameObject("PopgunSdkTestClient");
+            try
+            {
+                var client = go.AddComponent<PopgunClient>();
+                Assert.AreEqual(4, client.GetConfigF64(null, out _));
+                Assert.AreEqual(4, client.GetConfigF64("", out _));
+                Assert.AreEqual(4, client.GetConfigF64("max_speed", out _));
+                Assert.IsFalse(client.TryGetConfigF64("max_speed", out _));
+
+                Assert.AreEqual(0, client.TryGetCarrierPose(1, null, out _));
+                Assert.AreEqual(0, client.TryGetCarrierPose(1, new float[2], out _));
+                Assert.AreEqual(NativeBindings.SpaceNoMap, client.TryGetCarrierPose(1, new float[3], out _));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(go);
+            }
+        }
+
+        [Test]
         public void MapLoaderInactivityTimerResetsOnProgressAndExpiresOnStall()
         {
             float elapsed = 0f;

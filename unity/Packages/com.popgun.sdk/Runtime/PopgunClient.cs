@@ -272,9 +272,42 @@ namespace Popgun.Sdk
             return obstacles;
         }
 
+        public byte GetConfigF64(string key, out double value)
+        {
+            value = 0.0;
+            if (_handle == IntPtr.Zero || string.IsNullOrEmpty(key))
+            {
+                return 4;
+            }
+
+            return NativeBindings.popgun_client_get_config_f64(_handle, key, out value);
+        }
+
+        public bool TryGetConfigF64(string key, out double value)
+        {
+            return GetConfigF64(key, out value) == 0;
+        }
+
+        public byte TryGetSpaceAmmo(out byte missiles, out byte torpedoes)
+        {
+            missiles = 0;
+            torpedoes = 0;
+            if (_handle == IntPtr.Zero)
+            {
+                return 2;
+            }
+
+            return NativeBindings.popgun_client_get_space_ammo(_handle, out missiles, out torpedoes);
+        }
+
         public byte TryGetCarrierPose(byte team, float[] outOriginXyz, out float outYawRad)
         {
             outYawRad = 0f;
+            if (outOriginXyz == null || outOriginXyz.Length < 3)
+            {
+                return 0;
+            }
+
             if (_handle == IntPtr.Zero)
             {
                 return NativeBindings.SpaceNoMap;

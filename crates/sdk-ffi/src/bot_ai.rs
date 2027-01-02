@@ -45,6 +45,7 @@ struct BotWeaponConfig {
     missile_lock_range: Option<f32>,
     torpedo_cooldown: Option<f32>,
     torpedo_lock_range: Option<f32>,
+    near_human_max_speed: Option<f32>,
 }
 
 impl BotWeaponConfig {
@@ -62,6 +63,7 @@ impl BotWeaponConfig {
             missile_lock_range: f("missile_lock_range"),
             torpedo_cooldown: f("assault.torpedo.cooldown"),
             torpedo_lock_range: f("assault.torpedo.lock_range"),
+            near_human_max_speed: f("assault.bot_near_human_max_speed"),
         }
     }
 }
@@ -247,6 +249,7 @@ pub struct SpaceBotAi {
     /// Server-authoritative `(missiles, torpedoes)` from `Control::RulesData`; `None` => 0.
     space_ammo: Option<(u8, u8)>,
     weapons: BotWeaponConfig,
+    near_human_capped: bool,
     torpedo_cd: f32,
     prev_human_pos: Option<[f32; 3]>,
     prev_human_tick: Option<u32>,
@@ -317,6 +320,7 @@ impl SpaceBotAi {
             extend_dir: [0.0, 0.0, -1.0],
             space_ammo: None,
             weapons: BotWeaponConfig::default(),
+            near_human_capped: false,
             torpedo_cd: 0.0,
             prev_human_pos: None,
             prev_human_tick: None,
@@ -466,6 +470,7 @@ impl SpaceBotAi {
             boost_speed,
         );
         let human_chasing = self.is_human_chasing(me, human);
+        let near_human_cap = self.near_human_cap(me, human);
         let target = self.pick_carrier_target(me, own_player_id, entities, map);
 
         if let Some(t) = target {
@@ -520,7 +525,7 @@ impl SpaceBotAi {
         } else {
             0.0
         };
-        let raw_boost = if human_chasing {
+        let raw_boost = if human_chasing || near_human_cap.is_some() {
             false
         } else {
             plan.as_ref().map_or(
@@ -566,6 +571,9 @@ impl SpaceBotAi {
                 BotDifficulty::Hard => f32::INFINITY,
             };
             goal_speed = goal_speed.min(chase_cap);
+        }
+        if let Some(cap) = near_human_cap {
+            goal_speed = goal_speed.min(cap);
         }
         let clean_launch = plan.as_ref().is_some_and(|p| p.clean_launch);
         let quiet = plan.as_ref().is_some_and(|p| p.quiet);
@@ -1247,6 +1255,33 @@ impl SpaceBotAi {
         self.prev_human_pos = Some(h_pos);
         self.prev_human_tick = Some(snapshot_tick);
         Some(h)
+    }
+
+    /// FS2-style pacing from server `assault.bot_near_human_max_speed`: near an enemy human,
+    /// Easy/Normal bots stop boosting and fly below cruise so the player has time to aim.
+    fn near_human_cap(&mut self, me: DecodedEntity, human: Option<DecodedEntity>) -> Option<f32> {
+        let setting = self.weapons.near_human_max_speed;
+        let range = if self.near_human_capped {
+            HUMAN_ENGAGE_HOLD_RANGE
+        } else {
+            HUMAN_ENGAGE_RANGE
+        };
+        self.near_human_capped = setting.is_some()
+            && !self.launch_phase
+            && self.difficulty != BotDifficulty::Hard
+            && human.is_some_and(|h| {
+                h.alive
+                    && h.team != 0
+                    && h.team != me.team
+                    && v_len(v_sub([me.x, me.y, me.z], [h.x, h.y, h.z])) <= range
+            });
+        let easy_cap = match self.difficulty {
+            BotDifficulty::Easy => HUMAN_CHASE_EASY_SPEED_CAP,
+            _ => f32::INFINITY,
+        };
+        setting
+            .filter(|_| self.near_human_capped)
+            .map(|v| v.min(easy_cap))
     }
 
     fn is_human_chasing(&self, me: DecodedEntity, human: Option<DecodedEntity>) -> bool {

@@ -820,6 +820,96 @@ pub unsafe extern "C" fn popgun_space_obstacles(
     }
 }
 
+/// Returns the byte size of `PopgunFpsAabb` (`24`).
+#[unsafe(no_mangle)]
+pub extern "C" fn popgun_fps_aabb_size() -> u32 {
+    std::mem::size_of::<PopgunFpsAabb>() as u32
+}
+
+/// Writes the arena half-extent (metres) of `client`'s loaded FPS map into `out_half_extent`.
+///
+/// Returns `0` on success, `1` when no FPS map is loaded or `genre-fps` is disabled,
+/// or `4` when `client` or `out_half_extent` is null or on panic.
+///
+/// # Safety
+/// `client` must be null or a valid `PopgunClient` pointer; `out_half_extent` must be null or
+/// a valid aligned pointer to an `f32`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn popgun_fps_map_half_extent(
+    client: *const PopgunClient,
+    out_half_extent: *mut f32,
+) -> u8 {
+    if client.is_null() || out_half_extent.is_null() {
+        return 4;
+    }
+    #[cfg(feature = "genre-fps")]
+    {
+        catch_unwind(AssertUnwindSafe(|| {
+            let Some(map) = unsafe { &*client }.fps_map() else {
+                return 1;
+            };
+            unsafe {
+                out_half_extent.write(map.half_extent);
+            }
+            0
+        }))
+        .unwrap_or(4)
+    }
+    #[cfg(not(feature = "genre-fps"))]
+    {
+        let _ = (client, out_half_extent);
+        1
+    }
+}
+
+/// Copies up to `max_count` AABB obstacles from `client`'s loaded FPS map into `out_buf`.
+///
+/// Pass `out_buf = NULL` or `max_count = 0` to query the total obstacle count.
+/// Returns `u32::MAX` (`0xFFFFFFFF`) when `client` is null, no FPS map is loaded on `client`,
+/// on panic, or without `genre-fps`.
+///
+/// # Safety
+/// `client` must be null or a valid `PopgunClient` pointer; `out_buf` must be null or valid for
+/// writing `max_count` `PopgunFpsAabb` entries.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn popgun_fps_map_obstacles(
+    client: *const PopgunClient,
+    out_buf: *mut PopgunFpsAabb,
+    max_count: u32,
+) -> u32 {
+    #[cfg(feature = "genre-fps")]
+    {
+        if client.is_null() {
+            return u32::MAX;
+        }
+        catch_unwind(AssertUnwindSafe(|| {
+            let Some(map) = unsafe { &*client }.fps_map() else {
+                return u32::MAX;
+            };
+            if out_buf.is_null() || max_count == 0 {
+                return map.obstacles.len() as u32;
+            }
+            let count = map.obstacles.len().min(max_count as usize);
+            for (i, o) in map.obstacles.iter().take(count).enumerate() {
+                let item = PopgunFpsAabb {
+                    min: o.min,
+                    max: o.max,
+                };
+                unsafe {
+                    out_buf.add(i).write(item);
+                }
+            }
+            count as u32
+        }))
+        .unwrap_or(u32::MAX)
+    }
+    #[cfg(not(feature = "genre-fps"))]
+    {
+        let _ = (client, out_buf, max_count);
+        u32::MAX
+    }
+}
+
 /// Returns 1 if a ship of `team` at `(x, y, z)` (server metres) can request carrier docking on
 /// `client`'s loaded Space map (inside own hangar footprint, or within the exterior bay mouth cone
 /// with clear hull and asteroid line of approach); returns 0 otherwise, on non-finite input, or

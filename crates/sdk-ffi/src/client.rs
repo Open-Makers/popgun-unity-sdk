@@ -75,6 +75,8 @@ pub struct PopgunClient {
     space_map: Option<Arc<rules_space::SpaceMap>>,
     #[cfg(feature = "genre-moba")]
     moba_map: Option<Arc<rules_moba::MobaMap>>,
+    #[cfg(feature = "genre-fps")]
+    fps_map: Option<rules_fps::FpsMap>,
     #[cfg(not(target_arch = "wasm32"))]
     server_addr: Option<SocketAddr>,
     orphan_leave_tx: Option<Vec<u8>>,
@@ -137,6 +139,8 @@ impl PopgunClient {
             space_map: None,
             #[cfg(feature = "genre-moba")]
             moba_map: None,
+            #[cfg(feature = "genre-fps")]
+            fps_map: None,
             #[cfg(not(target_arch = "wasm32"))]
             server_addr: None,
             orphan_leave_tx: None,
@@ -476,7 +480,7 @@ impl PopgunClient {
     }
 
     pub fn set_map_bytes(&mut self, bytes: &[u8]) -> u8 {
-        #[cfg(not(any(feature = "genre-space", feature = "genre-moba")))]
+        #[cfg(not(any(feature = "genre-space", feature = "genre-moba", feature = "genre-fps")))]
         let _ = bytes;
         match self.rules_name.as_str() {
             #[cfg(feature = "genre-space")]
@@ -514,6 +518,22 @@ impl PopgunClient {
                 self.moba_map = Some(Arc::new(map));
                 0
             }
+            #[cfg(feature = "genre-fps")]
+            "fps" => {
+                let Ok(text) = std::str::from_utf8(bytes) else {
+                    return 1;
+                };
+                let Ok(map) = rules_fps::FpsMap::from_toml(text) else {
+                    return 1;
+                };
+                if let Some(session) = self.session.as_ref().filter(|s| s.welcomed)
+                    && map.content_hash() != session.map_hash
+                {
+                    return 2;
+                }
+                self.fps_map = Some(map);
+                0
+            }
             _ => 1,
         }
     }
@@ -521,6 +541,11 @@ impl PopgunClient {
     #[cfg(feature = "genre-space")]
     pub fn space_map(&self) -> Option<&rules_space::SpaceMap> {
         self.space_map.as_deref()
+    }
+
+    #[cfg(feature = "genre-fps")]
+    pub fn fps_map(&self) -> Option<&rules_fps::FpsMap> {
+        self.fps_map.as_ref()
     }
 
     pub fn game_config(&self) -> Option<&toml::Table> {
@@ -652,6 +677,15 @@ impl PopgunClient {
                     .is_some_and(|m| m.content_hash() != session.map_hash)
             {
                 self.moba_map = None;
+            }
+            #[cfg(feature = "genre-fps")]
+            if session.welcomed
+                && self
+                    .fps_map
+                    .as_ref()
+                    .is_some_and(|m| m.content_hash() != session.map_hash)
+            {
+                self.fps_map = None;
             }
             if let Some(reason) = session.rejected.take() {
                 self.status_text = format!("rejected: {reason}");

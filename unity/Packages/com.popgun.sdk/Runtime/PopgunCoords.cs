@@ -29,5 +29,10 @@ namespace Popgun.Sdk
         /// Converts a server pitch angle (radians, positive nose-up) to Unity Euler X degrees (negative nose-up).
         /// </summary>
         public static float ServerPitchRadToUnityDegrees(float pitchRad) => -pitchRad * Mathf.Rad2Deg;
+
+        public static float CarrierYawRadToUnityDegrees(float yawRad) => yawRad * Mathf.Rad2Deg;
+
+        public static Quaternion CarrierYawRadToUnityRotation(float yawRad) =>
+            Quaternion.Euler(0f, CarrierYawRadToUnityDegrees(yawRad), 0f);
     }
 }

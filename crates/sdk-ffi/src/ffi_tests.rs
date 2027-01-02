@@ -729,9 +729,9 @@ fn set_map_bytes_handles_offline_parse_error_hash_mismatch_and_non_space() {
         let client = popgun_client_create();
         assert_eq!(popgun_client_set_map_bytes(client, ptr::null(), 1), 4);
 
-        // Non-space genre has no map codec -> 1.
-        let fps = CString::new("fps").expect("cstring");
-        assert_eq!(popgun_client_set_rules_name(client, fps.as_ptr()), 1);
+        // Genre with no map codec -> 1.
+        let test_genre = CString::new("test").expect("cstring");
+        assert_eq!(popgun_client_set_rules_name(client, test_genre.as_ptr()), 1);
         assert_eq!(
             popgun_client_set_map_bytes(client, CARRIERS_TOML.as_ptr(), CARRIERS_TOML.len() as u32),
             1
@@ -1440,6 +1440,125 @@ fn moba_set_map_bytes_and_bot_gating() {
     );
 
     unsafe {
+        popgun_client_destroy(client);
+    }
+}
+
+#[cfg(feature = "genre-fps")]
+#[test]
+fn fps_set_map_bytes_and_geometry_queries() {
+    use protocol::{Control, Welcome};
+
+    const ARENA_TOML: &str = include_str!("../../../maps/arena.toml");
+    let map = rules_fps::FpsMap::from_toml(ARENA_TOML).expect("valid arena.toml");
+    assert_eq!(popgun_fps_aabb_size(), 24);
+    assert_eq!(std::mem::size_of::<PopgunFpsAabb>(), 24);
+    assert_eq!(std::mem::align_of::<PopgunFpsAabb>(), 4);
+
+    unsafe {
+        let mut half = -1.0f32;
+        assert_eq!(popgun_fps_map_half_extent(ptr::null(), &mut half), 4);
+        assert_eq!(
+            popgun_fps_map_obstacles(ptr::null(), ptr::null_mut(), 0),
+            u32::MAX
+        );
+
+        let client = popgun_client_create();
+        let fps = CString::new("fps").expect("cstring");
+        assert_eq!(popgun_client_set_rules_name(client, fps.as_ptr()), 1);
+
+        // No map loaded yet.
+        assert_eq!(popgun_fps_map_half_extent(client, ptr::null_mut()), 4);
+        assert_eq!(popgun_fps_map_half_extent(client, &mut half), 1);
+        assert_eq!(
+            popgun_fps_map_obstacles(client, ptr::null_mut(), 0),
+            u32::MAX
+        );
+
+        // Invalid TOML / binary bytes rejected with 1.
+        let bad = b"PGM1\x00\x01\x02";
+        assert_eq!(
+            popgun_client_set_map_bytes(client, bad.as_ptr(), bad.len() as u32),
+            1
+        );
+
+        // Valid FPS TOML offline -> 0 and queries match FpsMap.
+        assert_eq!(
+            popgun_client_set_map_bytes(client, ARENA_TOML.as_ptr(), ARENA_TOML.len() as u32),
+            0
+        );
+        assert_eq!(popgun_fps_map_half_extent(client, &mut half), 0);
+        assert_eq!(half.to_bits(), map.half_extent.to_bits());
+
+        let count = popgun_fps_map_obstacles(client, ptr::null_mut(), 0);
+        assert_eq!(count as usize, map.obstacles.len());
+        assert!(count >= 2);
+
+        let mut single = [PopgunFpsAabb::default(); 1];
+        assert_eq!(popgun_fps_map_obstacles(client, single.as_mut_ptr(), 1), 1);
+        assert_eq!(single[0].min, map.obstacles[0].min);
+        assert_eq!(single[0].max, map.obstacles[0].max);
+
+        let mut all = vec![PopgunFpsAabb::default(); count as usize];
+        assert_eq!(
+            popgun_fps_map_obstacles(client, all.as_mut_ptr(), count),
+            count
+        );
+        for (got, exp) in all.iter().zip(map.obstacles.iter()) {
+            assert_eq!(got.min, exp.min);
+            assert_eq!(got.max, exp.max);
+        }
+
+        // Welcome with wrong hash clears fps_map and rejects set_map_bytes with 2.
+        assert_eq!(ffi_connect_pump(client), 1);
+        popgun_client_poll(client, 0.016);
+        let wrong_welcome = protocol::encode(&Control::Welcome(Welcome {
+            player_id: 1,
+            server_tick: 1,
+            tick_hz: 60,
+            map_name: "arena-default".to_owned(),
+            map_hash: map.content_hash() ^ 0xFF,
+            map_epoch: 1,
+        }));
+        assert_eq!(
+            ffi_push_packet(
+                client,
+                0,
+                wrong_welcome.as_ptr(),
+                wrong_welcome.len() as u32
+            ),
+            1
+        );
+        popgun_client_poll(client, 0.016);
+        assert_eq!(popgun_fps_map_half_extent(client, &mut half), 1);
+        assert_eq!(
+            popgun_fps_map_obstacles(client, ptr::null_mut(), 0),
+            u32::MAX
+        );
+        assert_eq!(
+            popgun_client_set_map_bytes(client, ARENA_TOML.as_ptr(), ARENA_TOML.len() as u32),
+            2
+        );
+
+        // MapChange with matching hash allows set_map_bytes -> 0.
+        let map_change = protocol::encode(&Control::MapChange {
+            map_name: "arena-default".to_owned(),
+            map_hash: map.content_hash(),
+            map_epoch: 2,
+            start_tick: 10,
+        });
+        assert_eq!(
+            ffi_push_packet(client, 0, map_change.as_ptr(), map_change.len() as u32),
+            1
+        );
+        popgun_client_poll(client, 0.016);
+        assert_eq!(
+            popgun_client_set_map_bytes(client, ARENA_TOML.as_ptr(), ARENA_TOML.len() as u32),
+            0
+        );
+        assert_eq!(popgun_fps_map_half_extent(client, &mut half), 0);
+        assert_eq!(half.to_bits(), map.half_extent.to_bits());
+
         popgun_client_destroy(client);
     }
 }
