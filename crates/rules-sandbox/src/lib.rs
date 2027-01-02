@@ -1,4 +1,4 @@
-//! Deterministic sandbox / survival ruleset (`Open-Makers/game-server-engines#30`).
+//! Deterministic sandbox ruleset (`Open-Makers/game-server-engines#30`).
 //!
 //! Features:
 //! - 20 Hz server-authoritative voxel & building simulation with `ChunkWorld` (RLE snapshots on
@@ -31,9 +31,9 @@ pub use crate::chunks::{
     CHUNK_VOLUME, Chunk, ITEM_CUTLASS, ITEM_FLINTLOCK, ITEM_PROVISIONS, ITEM_TOOL, IslandBiome,
     SEA_LEVEL, decode_rle, encode_rle, island_column_info, island_surface_y, shipwreck_block_at,
 };
-pub use crate::map::{GENERATOR_VERSION, SurvivalMap};
+pub use crate::map::{GENERATOR_VERSION, SandboxMap};
 
-/// Embedded Survival settings schema (`settings.toml`): defaults + control-panel metadata.
+/// Embedded Sandbox settings schema (`settings.toml`): defaults + control-panel metadata.
 pub const SETTINGS_TOML: &str = include_str!("../settings.toml");
 
 pub const BTN_JUMP: u8 = 1 << 0;
@@ -92,7 +92,7 @@ pub const fn is_island_night(time_permille: u16) -> bool {
 
 /// Discrete world interaction validated authoritatively on the server.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, bitcode::Encode, bitcode::Decode)]
-pub enum SurvivalAction {
+pub enum SandboxAction {
     #[default]
     None,
     PlaceBlock {
@@ -150,18 +150,18 @@ pub enum SurvivalAction {
 /// Client → server per-tick input. Movement is continuous; `action` is executed at most once per
 /// distinct `action_seq` so `session::PlayerInputs` repeat-on-jitter never duplicates actions.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, bitcode::Encode, bitcode::Decode)]
-pub struct SurvivalInput {
+pub struct SandboxInput {
     pub move_x: i8,
     pub move_z: i8,
     pub buttons: u8,
     pub action_seq: u16,
-    pub action: SurvivalAction,
+    pub action: SandboxAction,
 }
 
-impl Wire for SurvivalInput {}
+impl Wire for SandboxInput {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SurvivalEvent {
+pub enum SandboxEvent {
     BlockChanged {
         wx: i32,
         wy: i32,
@@ -190,9 +190,9 @@ pub enum SurvivalEvent {
     },
 }
 
-impl Wire for SurvivalEvent {}
+impl Wire for SandboxEvent {}
 
-impl std::fmt::Display for SurvivalEvent {
+impl std::fmt::Display for SandboxEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{self:?}")
     }
@@ -239,7 +239,7 @@ mod u64_text {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct SurvivalConfig {
+pub struct SandboxConfig {
     #[serde(with = "u64_text")]
     pub world_seed: u64,
     /// Percentage of legacy cave tunnel and cavern size (`0..=200`, `0` disables caves).
@@ -264,10 +264,10 @@ pub struct SurvivalConfig {
     pub recipes: Vec<RecipeSpec>,
     /// Loaded island generator preset; populated by the server boot path from `--map <path>`.
     #[serde(skip)]
-    pub map: Option<Arc<SurvivalMap>>,
+    pub map: Option<Arc<SandboxMap>>,
 }
 
-impl Schema for SurvivalConfig {}
+impl Schema for SandboxConfig {}
 
 const fn is_valid_item_id(id: u8) -> bool {
     matches!(
@@ -290,17 +290,16 @@ fn check_positive(name: &str, v: f32) -> Result<(), String> {
     }
 }
 
-impl SurvivalConfig {
+impl SandboxConfig {
     #[cfg(any(test, feature = "test-support"))]
     pub fn test_fixture() -> Self {
-        let schema = config::settings::parse(SETTINGS_TOML).expect("parse survival settings.toml");
+        let schema = config::settings::parse(SETTINGS_TOML).expect("parse sandbox settings.toml");
         let defaults = config::settings::defaults_table(&schema);
         let mut cfg: Self = toml::Value::Table(defaults)
             .try_into()
-            .expect("deserialize SurvivalConfig from settings.toml defaults");
-        cfg.map = Some(SurvivalMap::test_fixture());
-        cfg.validate()
-            .expect("validate SurvivalConfig test fixture");
+            .expect("deserialize SandboxConfig from settings.toml defaults");
+        cfg.map = Some(SandboxMap::test_fixture());
+        cfg.validate().expect("validate SandboxConfig test fixture");
         cfg
     }
 
@@ -570,7 +569,7 @@ pub struct NpcActor {
     pub shot_seq: u8,
 }
 
-pub struct SurvivalState {
+pub struct SandboxState {
     pub chunks: ChunkWorld,
     pub players: BTreeMap<PlayerId, Survivor>,
     pub npcs: BTreeMap<u16, NpcActor>,
@@ -595,7 +594,7 @@ pub struct SurvivalState {
     pending_payloads: BTreeMap<PlayerId, Vec<Vec<u8>>>,
 }
 
-impl SurvivalState {
+impl SandboxState {
     /// Builds an atomic save snapshot containing only dirty chunks and player states
     /// (merging currently online players over offline `saved_players`).
     pub fn to_world_save(&self, world: &World) -> WorldSave {
@@ -617,7 +616,7 @@ impl SurvivalState {
         }
         WorldSave {
             schema_version: WorldSave::SCHEMA_VERSION,
-            map_hash: self.chunks.map().map_or(0, SurvivalMap::content_hash),
+            map_hash: self.chunks.map().map_or(0, SandboxMap::content_hash),
             world_seed: self.chunks.world_seed,
             dirty_chunks: self.chunks.dirty_chunks(),
             saved_players,
@@ -878,17 +877,17 @@ fn pos_to_chunk(pos: Vec3) -> ChunkCoord {
     }
 }
 
-pub struct SurvivalRules;
+pub struct SandboxRules;
 
 pub const RULES_VERSION: u16 = 8;
 
-impl GameRules for SurvivalRules {
+impl GameRules for SandboxRules {
     const VERSION: u16 = RULES_VERSION;
 
-    type Input = SurvivalInput;
-    type Event = SurvivalEvent;
-    type Config = SurvivalConfig;
-    type State = SurvivalState;
+    type Input = SandboxInput;
+    type Event = SandboxEvent;
+    type Config = SandboxConfig;
+    type State = SandboxState;
 
     fn init(_map: &MapData, cfg: &Self::Config, _world: &mut World) -> Self::State {
         let view_radius = cfg.view_radius_chunks.clamp(1, 6);
@@ -897,7 +896,7 @@ impl GameRules for SurvivalRules {
             size_pct: cfg.cave_size_pct,
             density_pct: cfg.cave_density_pct,
         };
-        SurvivalState {
+        SandboxState {
             chunks: match &cfg.map {
                 Some(m) => ChunkWorld::empty_with_map(cfg.world_seed, m.clone()).with_caves(caves),
                 None => ChunkWorld::empty(cfg.world_seed).with_caves(caves),
@@ -928,46 +927,46 @@ impl GameRules for SurvivalRules {
     fn sanitize(input: &mut Self::Input, cfg: &Self::Config) {
         input.buttons &= BTN_JUMP;
         match input.action {
-            SurvivalAction::None => {}
-            SurvivalAction::PlaceBlock { wy, block, .. } => {
+            SandboxAction::None => {}
+            SandboxAction::PlaceBlock { wy, block, .. } => {
                 if !(0..CHUNK_HEIGHT as i32).contains(&wy) || !BlockId(block).is_placeable() {
-                    input.action = SurvivalAction::None;
+                    input.action = SandboxAction::None;
                 }
             }
-            SurvivalAction::BreakBlock { wy, tool, .. } => {
+            SandboxAction::BreakBlock { wy, tool, .. } => {
                 if !(0..CHUNK_HEIGHT as i32).contains(&wy)
                     || !matches!(tool, 0 | ITEM_TOOL | ITEM_SHOVEL | ITEM_PICKAXE)
                 {
-                    input.action = SurvivalAction::None;
+                    input.action = SandboxAction::None;
                 }
             }
-            SurvivalAction::OpenChest { wy, .. } => {
+            SandboxAction::OpenChest { wy, .. } => {
                 if !(0..CHUNK_HEIGHT as i32).contains(&wy) {
-                    input.action = SurvivalAction::None;
+                    input.action = SandboxAction::None;
                 }
             }
-            SurvivalAction::ChestTransfer { wy, item, qty, .. } => {
+            SandboxAction::ChestTransfer { wy, item, qty, .. } => {
                 if !(0..CHUNK_HEIGHT as i32).contains(&wy) || item == 0 || qty == 0 {
-                    input.action = SurvivalAction::None;
+                    input.action = SandboxAction::None;
                 }
             }
-            SurvivalAction::CloseChest => {}
-            SurvivalAction::Craft { recipe_id } => {
+            SandboxAction::CloseChest => {}
+            SandboxAction::Craft { recipe_id } => {
                 if !cfg.recipes.iter().any(|r| r.id == recipe_id) {
-                    input.action = SurvivalAction::None;
+                    input.action = SandboxAction::None;
                 }
             }
-            SurvivalAction::Attack { weapon, .. } => {
+            SandboxAction::Attack { weapon, .. } => {
                 if !matches!(weapon, 0 | ITEM_CUTLASS | ITEM_FLINTLOCK | ITEM_TOOL) {
-                    input.action = SurvivalAction::None;
+                    input.action = SandboxAction::None;
                 }
             }
-            SurvivalAction::ConsumeItem { item_id } => {
+            SandboxAction::ConsumeItem { item_id } => {
                 if item_id != BlockId::COCONUT.0 && item_id != ITEM_PROVISIONS {
-                    input.action = SurvivalAction::None;
+                    input.action = SandboxAction::None;
                 }
             }
-            SurvivalAction::HarvestCarcass { .. } => {}
+            SandboxAction::HarvestCarcass { .. } => {}
         }
     }
 
@@ -1142,19 +1141,19 @@ impl GameRules for SurvivalRules {
                 }
             }
             // Death or a neutral (no-action) input tick is the release barrier of a hold.
-            if (!is_alive || matches!(input.action, SurvivalAction::None))
+            if (!is_alive || matches!(input.action, SandboxAction::None))
                 && let Some(s) = st.players.get_mut(&pid)
             {
                 s.dig = None;
             }
-            if !matches!(input.action, SurvivalAction::None) && input.action_seq != 0 {
+            if !matches!(input.action, SandboxAction::None) && input.action_seq != 0 {
                 let last_seq = st.players.get(&pid).map(|s| s.last_action_seq);
                 if let Some(last) = last_seq {
                     if is_newer_seq(input.action_seq, last) {
                         if let Some(s) = st.players.get_mut(&pid) {
                             s.last_action_seq = input.action_seq;
                         }
-                        let is_swing = matches!(input.action, SurvivalAction::BreakBlock { .. });
+                        let is_swing = matches!(input.action, SandboxAction::BreakBlock { .. });
                         if !is_swing && let Some(s) = st.players.get_mut(&pid) {
                             s.dig = None;
                         }
@@ -1171,7 +1170,7 @@ impl GameRules for SurvivalRules {
                             );
                         }
                     } else if input.action_seq == last
-                        && !matches!(input.action, SurvivalAction::BreakBlock { .. })
+                        && !matches!(input.action, SandboxAction::BreakBlock { .. })
                     {
                         st.enqueue_msg(
                             pid,
@@ -1353,7 +1352,7 @@ fn is_player_sheltered(chunks: &ChunkWorld, pos: Vec3) -> bool {
         })
 }
 
-fn step_weather(st: &mut SurvivalState) {
+fn step_weather(st: &mut SandboxState) {
     let tp = island_time_permille(st.tick_counter);
     let (weather, wind_pct) = if !is_island_night(tp) {
         if (920..955).contains(&tp) {
@@ -1390,7 +1389,7 @@ fn step_weather(st: &mut SurvivalState) {
     }
 }
 
-fn reconcile_world_entities(st: &mut SurvivalState, world: &mut World) {
+fn reconcile_world_entities(st: &mut SandboxState, world: &mut World) {
     let Some(map) = st.chunks.map().cloned() else {
         return;
     };
@@ -1443,14 +1442,7 @@ fn reconcile_world_entities(st: &mut SurvivalState, world: &mut World) {
     }
 }
 
-fn npc_target_y(
-    chunks: &ChunkWorld,
-    map: &SurvivalMap,
-    seed: u64,
-    kind: u8,
-    x: f32,
-    z: f32,
-) -> f32 {
+fn npc_target_y(chunks: &ChunkWorld, map: &SandboxMap, seed: u64, kind: u8, x: f32, z: f32) -> f32 {
     if kind == ENTITY_FISH {
         return SEA_LEVEL as f32 - 0.35;
     }
@@ -1478,7 +1470,7 @@ fn mix64(mut v: u64) -> u64 {
 }
 
 /// Dry, non-stream ground a goat may stand on (lowland or slope).
-fn goat_can_stand(chunks: &ChunkWorld, map: &SurvivalMap, seed: u64, x: f32, z: f32) -> bool {
+fn goat_can_stand(chunks: &ChunkWorld, map: &SandboxMap, seed: u64, x: f32, z: f32) -> bool {
     let (wx, wz) = (x.floor() as i32, z.floor() as i32);
     let (_, biome) = island_column_info(wx, wz, seed, map);
     if biome == IslandBiome::Stream || map.stream_flow_dir(wx, wz).is_some() {
@@ -1493,7 +1485,7 @@ fn goat_can_stand(chunks: &ChunkWorld, map: &SurvivalMap, seed: u64, x: f32, z: 
 /// Deterministic wander target: a fresh dry spot within the patrol radius every `GOAT_WANDER_TICKS`.
 fn goat_waypoint(
     chunks: &ChunkWorld,
-    map: &SurvivalMap,
+    map: &SandboxMap,
     seed: u64,
     slot: u16,
     phase: u16,
@@ -1513,7 +1505,7 @@ fn goat_waypoint(
     home
 }
 
-fn step_npcs(st: &mut SurvivalState, world: &mut World, dt: f32) {
+fn step_npcs(st: &mut SandboxState, world: &mut World, dt: f32) {
     let Some(map) = st.chunks.map().cloned() else {
         return;
     };
@@ -1789,12 +1781,12 @@ fn step_npcs(st: &mut SurvivalState, world: &mut World, dt: f32) {
 }
 
 fn step_player_status_and_movement(
-    st: &mut SurvivalState,
+    st: &mut SandboxState,
     world: &mut World,
     pid: PlayerId,
-    input: SurvivalInput,
+    input: SandboxInput,
     dt: f32,
-    cfg: &SurvivalConfig,
+    cfg: &SandboxConfig,
 ) {
     let max_hp = st.max_hp;
     let max_stamina = st.max_stamina;
@@ -2061,7 +2053,7 @@ fn initial_chest_loot(wx: i32, wz: i32) -> BTreeMap<u8, u32> {
     loot
 }
 
-fn chest_in_reach(st: &SurvivalState, pos: BlockPos, player_pos: Vec3, reach: f32) -> bool {
+fn chest_in_reach(st: &SandboxState, pos: BlockPos, player_pos: Vec3, reach: f32) -> bool {
     let (wx, wy, wz) = pos;
     st.chunks.is_within_bounds(wx, wy, wz)
         && st.chunks.get_block(wx, wy, wz) == BlockId::CHEST
@@ -2094,11 +2086,11 @@ fn move_stack(
 }
 
 fn apply_action(
-    st: &mut SurvivalState,
-    ctx: &mut StepCtx<'_, SurvivalRules>,
+    st: &mut SandboxState,
+    ctx: &mut StepCtx<'_, SandboxRules>,
     pid: PlayerId,
-    action: SurvivalAction,
-    cfg: &SurvivalConfig,
+    action: SandboxAction,
+    cfg: &SandboxConfig,
 ) {
     let Some(player_pos) = st
         .players
@@ -2110,8 +2102,8 @@ fn apply_action(
     };
 
     match action {
-        SurvivalAction::None => {}
-        SurvivalAction::PlaceBlock { wx, wy, wz, block } => {
+        SandboxAction::None => {}
+        SandboxAction::PlaceBlock { wx, wy, wz, block } => {
             let blk = BlockId(block);
             if !blk.is_placeable() || !st.chunks.is_within_bounds(wx, wy, wz) {
                 return;
@@ -2161,7 +2153,7 @@ fn apply_action(
                     st.broadcast_block_delta(coord, &delta);
                 }
                 st.enqueue_inventory_sync(pid);
-                ctx.emit(SurvivalEvent::BlockChanged {
+                ctx.emit(SandboxEvent::BlockChanged {
                     wx,
                     wy,
                     wz,
@@ -2169,7 +2161,7 @@ fn apply_action(
                     by: pid,
                 });
                 if st.recompute_settlement() {
-                    ctx.emit(SurvivalEvent::SettlementTierChanged {
+                    ctx.emit(SandboxEvent::SettlementTierChanged {
                         tier: st.settlement_tier,
                         ships_anchored: st.ships_anchored,
                     });
@@ -2177,7 +2169,7 @@ fn apply_action(
                 }
             }
         }
-        SurvivalAction::BreakBlock {
+        SandboxAction::BreakBlock {
             wx,
             wy,
             wz,
@@ -2250,7 +2242,7 @@ fn apply_action(
                     *slot = slot.saturating_add(1);
                     st.enqueue_inventory_sync(pid);
                 }
-                ctx.emit(SurvivalEvent::BlockChanged {
+                ctx.emit(SandboxEvent::BlockChanged {
                     wx,
                     wy,
                     wz,
@@ -2262,14 +2254,14 @@ fn apply_action(
                     .collapse_unsupported((wx, wy, wz), cfg.max_support_distance);
                 for msg in collapsed {
                     if let WorldMsg::BlockDelta { wx, wy, wz, .. } = msg {
-                        ctx.emit(SurvivalEvent::StructureCollapsed { wx, wy, wz });
+                        ctx.emit(SandboxEvent::StructureCollapsed { wx, wy, wz });
                         if let Some((coord, _, _, _)) = world_to_chunk(wx, wy, wz) {
                             st.broadcast_block_delta(coord, &msg);
                         }
                     }
                 }
                 if st.recompute_settlement() {
-                    ctx.emit(SurvivalEvent::SettlementTierChanged {
+                    ctx.emit(SandboxEvent::SettlementTierChanged {
                         tier: st.settlement_tier,
                         ships_anchored: st.ships_anchored,
                     });
@@ -2277,7 +2269,7 @@ fn apply_action(
                 }
             }
         }
-        SurvivalAction::Craft { recipe_id } => {
+        SandboxAction::Craft { recipe_id } => {
             let Some(recipe) = cfg.recipes.iter().find(|r| r.id == recipe_id) else {
                 return;
             };
@@ -2305,12 +2297,12 @@ fn apply_action(
             let out_slot = s.inventory.entry(recipe.output_block).or_insert(0);
             *out_slot = out_slot.saturating_add(recipe.output_count);
             st.enqueue_inventory_sync(pid);
-            ctx.emit(SurvivalEvent::Crafted {
+            ctx.emit(SandboxEvent::Crafted {
                 player: pid,
                 recipe_id,
             });
         }
-        SurvivalAction::OpenChest { wx, wy, wz, ticket } => {
+        SandboxAction::OpenChest { wx, wy, wz, ticket } => {
             let pos = (wx, wy, wz);
             if let Some(s) = st.players.get_mut(&pid) {
                 s.chest_ticket = ticket;
@@ -2324,15 +2316,15 @@ fn apply_action(
                 .or_insert_with(|| initial_chest_loot(wx, wz));
             st.set_open_chest(pid, Some(pos));
             st.enqueue_chest_sync(pid, pos);
-            ctx.emit(SurvivalEvent::ChestOpened {
+            ctx.emit(SandboxEvent::ChestOpened {
                 player: pid,
                 wx,
                 wy,
                 wz,
             });
         }
-        SurvivalAction::CloseChest => st.close_chest(pid),
-        SurvivalAction::ChestTransfer {
+        SandboxAction::CloseChest => st.close_chest(pid),
+        SandboxAction::ChestTransfer {
             wx,
             wy,
             wz,
@@ -2381,7 +2373,7 @@ fn apply_action(
                 st.enqueue_chest_sync(viewer, pos);
             }
         }
-        SurvivalAction::Attack {
+        SandboxAction::Attack {
             weapon,
             yaw_mrad,
             pitch_mrad,
@@ -2513,7 +2505,7 @@ fn apply_action(
                 }
             }
         }
-        SurvivalAction::HarvestCarcass {
+        SandboxAction::HarvestCarcass {
             yaw_mrad,
             pitch_mrad,
         } => {
@@ -2583,7 +2575,7 @@ fn apply_action(
                 st.enqueue_inventory_sync(pid);
             }
         }
-        SurvivalAction::ConsumeItem { item_id } => {
+        SandboxAction::ConsumeItem { item_id } => {
             let (heal_hp, heal_stam) = match item_id {
                 x if x == BlockId::COCONUT.0 => (22.0, 38.0),
                 ITEM_PROVISIONS => (48.0, 60.0),
@@ -2658,7 +2650,7 @@ mod tests {
     #[test]
     fn write_read_entity_roundtrip() {
         let mut sim =
-            Sim::<SurvivalRules>::new(&MapData::default(), SurvivalConfig::test_fixture(), 7, 30);
+            Sim::<SandboxRules>::new(&MapData::default(), SandboxConfig::test_fixture(), 7, 30);
         sim.join(PlayerId(1), &JoinData::default());
         let id = sim.state.players[&PlayerId(1)].entity;
         let mut w = FieldWriter::default();
@@ -2683,7 +2675,7 @@ mod tests {
 
     #[test]
     fn rle_round_trips_and_stays_under_budget() {
-        let world = ChunkWorld::new(42, 0, SurvivalMap::test_fixture());
+        let world = ChunkWorld::new(42, 0, SandboxMap::test_fixture());
         let snap = world.all_snapshots().pop().expect("one chunk");
         let encoded = snap.encode();
         assert!(
@@ -2704,8 +2696,8 @@ mod tests {
 
     #[test]
     fn two_players_replicate_block_change_and_persist_across_restart() {
-        let cfg = SurvivalConfig::test_fixture();
-        let mut sim = Sim::<SurvivalRules>::new(&MapData::default(), cfg.clone(), 7, 20);
+        let cfg = SandboxConfig::test_fixture();
+        let mut sim = Sim::<SandboxRules>::new(&MapData::default(), cfg.clone(), 7, 20);
         let p1 = PlayerId(1);
         let p2 = PlayerId(2);
         sim.join(
@@ -2730,9 +2722,9 @@ mod tests {
         let _ = sim.drain_client_payloads(p1);
 
         let wy = sim.state.chunks.surface_y(0, 1) as i32;
-        let place_input = SurvivalInput {
+        let place_input = SandboxInput {
             action_seq: 1,
-            action: SurvivalAction::PlaceBlock {
+            action: SandboxAction::PlaceBlock {
                 wx: 0,
                 wy,
                 wz: 1,
@@ -2743,7 +2735,7 @@ mod tests {
         let events = sim.tick(BTreeMap::from([(p1, place_input)]));
         assert!(matches!(
             events.as_slice(),
-            [SurvivalEvent::BlockChanged {
+            [SandboxEvent::BlockChanged {
                 wx: 0,
                 wz: 1,
                 block,
@@ -2789,7 +2781,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .expect("clock")
             .as_nanos();
-        let save_path = std::env::temp_dir().join(format!("popgun_survival_{unique}.bin"));
+        let save_path = std::env::temp_dir().join(format!("popgun_sandbox_{unique}.bin"));
         assert_eq!(sim.state.chunks.dirty_chunks().len(), 1);
         sim.state
             .save_to_file(&sim.world, &save_path)
@@ -2797,13 +2789,13 @@ mod tests {
 
         let mut alt_cfg = cfg.clone();
         alt_cfg.world_seed = 999_999;
-        let mut wrong_seed = Sim::<SurvivalRules>::new(&MapData::default(), alt_cfg, 7, 20);
+        let mut wrong_seed = Sim::<SandboxRules>::new(&MapData::default(), alt_cfg, 7, 20);
         assert!(matches!(
             wrong_seed.state.load_from_file(&save_path),
             Err(ChunkError::WorldSeedMismatch { .. })
         ));
 
-        let mut restarted = Sim::<SurvivalRules>::new(&MapData::default(), cfg, 7, 20);
+        let mut restarted = Sim::<SandboxRules>::new(&MapData::default(), cfg, 7, 20);
         restarted.state.load_from_file(&save_path).expect("load");
         let _ = std::fs::remove_file(&save_path);
 
@@ -2825,12 +2817,12 @@ mod tests {
 
     #[test]
     fn dynamic_chunk_streaming_streams_new_chunks_as_player_walks() {
-        let cfg = SurvivalConfig {
+        let cfg = SandboxConfig {
             view_radius_chunks: 1,
             max_chunks_per_tick: 2,
-            ..SurvivalConfig::test_fixture()
+            ..SandboxConfig::test_fixture()
         };
-        let mut sim = Sim::<SurvivalRules>::new(&MapData::default(), cfg, 13, 20);
+        let mut sim = Sim::<SandboxRules>::new(&MapData::default(), cfg, 13, 20);
         let p1 = PlayerId(1);
         sim.join(
             p1,
@@ -2865,8 +2857,8 @@ mod tests {
 
     #[test]
     fn repeated_input_with_same_action_seq_does_not_duplicate_craft() {
-        let cfg = SurvivalConfig::test_fixture();
-        let mut sim = Sim::<SurvivalRules>::new(&MapData::default(), cfg, 11, 20);
+        let cfg = SandboxConfig::test_fixture();
+        let mut sim = Sim::<SandboxRules>::new(&MapData::default(), cfg, 11, 20);
         let p1 = PlayerId(1);
         sim.join(
             p1,
@@ -2875,9 +2867,9 @@ mod tests {
             },
         );
 
-        let craft_input = SurvivalInput {
+        let craft_input = SandboxInput {
             action_seq: 1,
-            action: SurvivalAction::Craft { recipe_id: 0 },
+            action: SandboxAction::Craft { recipe_id: 0 },
             ..Default::default()
         };
         // Simulate 5 repeated ticks of the same packet under network jitter.
@@ -2892,9 +2884,9 @@ mod tests {
         for seq in 2..=6u16 {
             sim.tick(BTreeMap::from([(
                 p1,
-                SurvivalInput {
+                SandboxInput {
                     action_seq: seq,
-                    action: SurvivalAction::Craft { recipe_id: 1 },
+                    action: SandboxAction::Craft { recipe_id: 1 },
                     ..Default::default()
                 },
             )]));
@@ -2907,11 +2899,11 @@ mod tests {
 
     #[test]
     fn valheim_structural_stability_collapses_unsupported_bridge() {
-        let cfg = SurvivalConfig {
+        let cfg = SandboxConfig {
             max_support_distance: 2,
-            ..SurvivalConfig::test_fixture()
+            ..SandboxConfig::test_fixture()
         };
-        let mut sim = Sim::<SurvivalRules>::new(&MapData::default(), cfg, 9, 20);
+        let mut sim = Sim::<SandboxRules>::new(&MapData::default(), cfg, 9, 20);
         let p1 = PlayerId(1);
         sim.join(p1, &JoinData::default());
 
@@ -2919,9 +2911,9 @@ mod tests {
         // Place pillar at (0, base_y, 1) and cantilever at (1, base_y, 1) -> supported (dist 1 & 2).
         sim.tick(BTreeMap::from([(
             p1,
-            SurvivalInput {
+            SandboxInput {
                 action_seq: 1,
-                action: SurvivalAction::PlaceBlock {
+                action: SandboxAction::PlaceBlock {
                     wx: 0,
                     wy: base_y,
                     wz: 1,
@@ -2933,9 +2925,9 @@ mod tests {
         // Elevate cantilever above air: place pillar top at (0, base_y + 1, 1) and overhang at (1, base_y + 1, 1).
         sim.tick(BTreeMap::from([(
             p1,
-            SurvivalInput {
+            SandboxInput {
                 action_seq: 2,
-                action: SurvivalAction::PlaceBlock {
+                action: SandboxAction::PlaceBlock {
                     wx: 0,
                     wy: base_y + 1,
                     wz: 1,
@@ -2947,9 +2939,9 @@ mod tests {
         // Attempting to place floating block beyond max_support_distance=2 must be rejected.
         sim.tick(BTreeMap::from([(
             p1,
-            SurvivalInput {
+            SandboxInput {
                 action_seq: 3,
-                action: SurvivalAction::PlaceBlock {
+                action: SandboxAction::PlaceBlock {
                     wx: 1,
                     wy: base_y + 1,
                     wz: 1,
@@ -2966,14 +2958,14 @@ mod tests {
         assert!(
             events
                 .iter()
-                .any(|e| matches!(e, SurvivalEvent::StructureCollapsed { wx: 0, wz: 1, .. }))
+                .any(|e| matches!(e, SandboxEvent::StructureCollapsed { wx: 0, wz: 1, .. }))
         );
     }
 
     #[test]
     fn jumping_into_ceiling_stops_upward_velocity_and_clamps_height() {
         let mut sim =
-            Sim::<SurvivalRules>::new(&MapData::default(), SurvivalConfig::test_fixture(), 5, 20);
+            Sim::<SandboxRules>::new(&MapData::default(), SandboxConfig::test_fixture(), 5, 20);
         let p1 = PlayerId(1);
         sim.join(p1, &JoinData::default());
 
@@ -2986,7 +2978,7 @@ mod tests {
             .chunks
             .set_block(bx, ceiling_y, bz, BlockId::STONE, true);
 
-        let jump = SurvivalInput {
+        let jump = SandboxInput {
             buttons: BTN_JUMP,
             ..Default::default()
         };
@@ -3005,7 +2997,7 @@ mod tests {
     #[test]
     fn place_block_rejects_solid_overlap_with_player_body_but_allows_torch() {
         let mut sim =
-            Sim::<SurvivalRules>::new(&MapData::default(), SurvivalConfig::test_fixture(), 5, 20);
+            Sim::<SandboxRules>::new(&MapData::default(), SandboxConfig::test_fixture(), 5, 20);
         let p1 = PlayerId(1);
         sim.join(p1, &JoinData::default());
         sim.state
@@ -3024,9 +3016,9 @@ mod tests {
         // Placing solid wood inside own feet voxel must be rejected.
         sim.tick(BTreeMap::from([(
             p1,
-            SurvivalInput {
+            SandboxInput {
                 action_seq: 1,
-                action: SurvivalAction::PlaceBlock {
+                action: SandboxAction::PlaceBlock {
                     wx: bx,
                     wy: by,
                     wz: bz,
@@ -3044,9 +3036,9 @@ mod tests {
         // Placing non-solid torch at feet voxel is allowed.
         sim.tick(BTreeMap::from([(
             p1,
-            SurvivalInput {
+            SandboxInput {
                 action_seq: 2,
-                action: SurvivalAction::PlaceBlock {
+                action: SandboxAction::PlaceBlock {
                     wx: bx,
                     wy: by,
                     wz: bz,
@@ -3061,27 +3053,27 @@ mod tests {
     #[test]
     fn replay_determinism_identical_world_hash() {
         let run = || {
-            let cfg = SurvivalConfig::test_fixture();
-            let mut sim = Sim::<SurvivalRules>::new(&MapData::default(), cfg, 1234, 20);
+            let cfg = SandboxConfig::test_fixture();
+            let mut sim = Sim::<SandboxRules>::new(&MapData::default(), cfg, 1234, 20);
             let p1 = PlayerId(1);
             sim.join(p1, &JoinData { name: "det".into() });
             let wy = sim.state.chunks.surface_y(0, 1) as i32;
             for t in 1..=20u16 {
                 let action = if t == 5 {
-                    SurvivalAction::PlaceBlock {
+                    SandboxAction::PlaceBlock {
                         wx: 0,
                         wy,
                         wz: 1,
                         block: BlockId::WOOD.0,
                     }
                 } else if t == 10 {
-                    SurvivalAction::Craft { recipe_id: 0 }
+                    SandboxAction::Craft { recipe_id: 0 }
                 } else {
-                    SurvivalAction::None
+                    SandboxAction::None
                 };
                 sim.tick(BTreeMap::from([(
                     p1,
-                    SurvivalInput {
+                    SandboxInput {
                         move_x: 1,
                         move_z: 0,
                         buttons: 0,
@@ -3098,9 +3090,9 @@ mod tests {
     #[test]
     fn tropical_spawn_columns_remain_unobstructed() {
         for seed in [9u64, 1234u64, 42u64] {
-            let mut sim = Sim::<SurvivalRules>::new(
+            let mut sim = Sim::<SandboxRules>::new(
                 &MapData::default(),
-                SurvivalConfig::test_fixture(),
+                SandboxConfig::test_fixture(),
                 seed,
                 20,
             );
@@ -3125,7 +3117,7 @@ mod tests {
     #[test]
     fn caribbean_island_has_reef_jungle_mountain_stream_palms_and_shipwreck() {
         let seed = 0x504f_5047_554e_0001;
-        let map = SurvivalMap::test_fixture();
+        let map = SandboxMap::test_fixture();
         let (beach_h, beach_b) = island_column_info(0, 0, seed, &map);
         assert_eq!((beach_h, beach_b), (SEA_LEVEL + 1, IslandBiome::Beach));
 
@@ -3161,12 +3153,8 @@ mod tests {
     }
 
     fn goat_track(seed: u64, ticks: usize) -> Vec<Vec<Vec3>> {
-        let mut sim = Sim::<SurvivalRules>::new(
-            &MapData::default(),
-            SurvivalConfig::test_fixture(),
-            seed,
-            20,
-        );
+        let mut sim =
+            Sim::<SandboxRules>::new(&MapData::default(), SandboxConfig::test_fixture(), seed, 20);
         sim.join(
             PlayerId(1),
             &JoinData {
@@ -3199,7 +3187,7 @@ mod tests {
 
     #[test]
     fn goats_roam_dry_lowland_and_slope_deterministically() {
-        let map = SurvivalMap::test_fixture();
+        let map = SandboxMap::test_fixture();
         for seed in [1, 7, 42] {
             let tracks = goat_track(seed, 900);
             assert_eq!(
@@ -3246,9 +3234,9 @@ mod tests {
     #[test]
     fn goat_respawns_on_dry_ground_near_home() {
         for seed in [1, 7, 42] {
-            let mut sim = Sim::<SurvivalRules>::new(
+            let mut sim = Sim::<SandboxRules>::new(
                 &MapData::default(),
-                SurvivalConfig::test_fixture(),
+                SandboxConfig::test_fixture(),
                 seed,
                 20,
             );
@@ -3299,7 +3287,7 @@ mod tests {
     #[test]
     fn shipwreck_chest_combat_hurricane_and_nassau_settlement_tiers() {
         let mut sim =
-            Sim::<SurvivalRules>::new(&MapData::default(), SurvivalConfig::test_fixture(), 7, 20);
+            Sim::<SandboxRules>::new(&MapData::default(), SandboxConfig::test_fixture(), 7, 20);
         let p1 = PlayerId(1);
         sim.join(
             p1,
@@ -3369,8 +3357,8 @@ mod tests {
 
     const CHEST_POS: BlockPos = (12, SEA_LEVEL as i32 + 3, 12);
 
-    fn open_chest(pos: BlockPos) -> SurvivalAction {
-        SurvivalAction::OpenChest {
+    fn open_chest(pos: BlockPos) -> SandboxAction {
+        SandboxAction::OpenChest {
             wx: pos.0,
             wy: pos.1,
             wz: pos.2,
@@ -3378,8 +3366,8 @@ mod tests {
         }
     }
 
-    fn transfer(item: u8, qty: u32, to_chest: bool, rev: u32) -> SurvivalAction {
-        SurvivalAction::ChestTransfer {
+    fn transfer(item: u8, qty: u32, to_chest: bool, rev: u32) -> SandboxAction {
+        SandboxAction::ChestTransfer {
             wx: CHEST_POS.0,
             wy: CHEST_POS.1,
             wz: CHEST_POS.2,
@@ -3390,10 +3378,10 @@ mod tests {
         }
     }
 
-    fn act(sim: &mut Sim<SurvivalRules>, p: PlayerId, seq: u16, action: SurvivalAction) {
+    fn act(sim: &mut Sim<SandboxRules>, p: PlayerId, seq: u16, action: SandboxAction) {
         sim.tick(BTreeMap::from([(
             p,
-            SurvivalInput {
+            SandboxInput {
                 action_seq: seq,
                 action,
                 ..Default::default()
@@ -3402,7 +3390,7 @@ mod tests {
     }
 
     /// Drains `p`'s payloads, keeping only chest messages in arrival order.
-    fn drain_chest_msgs(sim: &mut Sim<SurvivalRules>, p: PlayerId) -> Vec<WorldMsg> {
+    fn drain_chest_msgs(sim: &mut Sim<SandboxRules>, p: PlayerId) -> Vec<WorldMsg> {
         sim.drain_client_payloads(p)
             .into_iter()
             .map(|b| WorldMsg::decode(&b).expect("msg"))
@@ -3411,7 +3399,7 @@ mod tests {
     }
 
     fn latest_chest_sync(
-        sim: &mut Sim<SurvivalRules>,
+        sim: &mut Sim<SandboxRules>,
         p: PlayerId,
     ) -> Option<(u32, BTreeMap<u8, u32>)> {
         drain_chest_msgs(sim, p)
@@ -3423,9 +3411,9 @@ mod tests {
             })
     }
 
-    fn chest_sim_with_two_players() -> (Sim<SurvivalRules>, PlayerId, PlayerId) {
+    fn chest_sim_with_two_players() -> (Sim<SandboxRules>, PlayerId, PlayerId) {
         let mut sim =
-            Sim::<SurvivalRules>::new(&MapData::default(), SurvivalConfig::test_fixture(), 7, 20);
+            Sim::<SandboxRules>::new(&MapData::default(), SandboxConfig::test_fixture(), 7, 20);
         let (p1, p2) = (PlayerId(1), PlayerId(2));
         sim.join(p1, &JoinData::default());
         sim.join(p2, &JoinData::default());
@@ -3484,7 +3472,7 @@ mod tests {
         );
         assert_eq!(p1_bag.get(&ITEM_PICKAXE), Some(&1));
         assert_eq!(chest.get(&ITEM_PICKAXE), None);
-        act(&mut sim, p1, 3, SurvivalAction::CloseChest);
+        act(&mut sim, p1, 3, SandboxAction::CloseChest);
         assert_eq!(sim.state.players[&p1].open_chest, None);
         act(&mut sim, p1, 4, transfer(ITEM_PICKAXE, 1, true, 3));
         assert_eq!(sim.state.chests[&CHEST_POS].get(&ITEM_PICKAXE), None);
@@ -3522,7 +3510,7 @@ mod tests {
         assert_eq!(sim.state.players[&p1].open_chest, None);
     }
 
-    fn drain_lid_msgs(sim: &mut Sim<SurvivalRules>, p: PlayerId) -> Vec<bool> {
+    fn drain_lid_msgs(sim: &mut Sim<SandboxRules>, p: PlayerId) -> Vec<bool> {
         sim.drain_client_payloads(p)
             .into_iter()
             .filter_map(|b| match WorldMsg::decode(&b).expect("msg") {
@@ -3544,12 +3532,12 @@ mod tests {
         assert!(drain_lid_msgs(&mut sim, p1).contains(&true));
         let _ = drain_lid_msgs(&mut sim, p2);
 
-        act(&mut sim, p1, 2, SurvivalAction::CloseChest);
+        act(&mut sim, p1, 2, SandboxAction::CloseChest);
         assert!(
             !drain_lid_msgs(&mut sim, p2).contains(&false),
             "p2 still views it"
         );
-        act(&mut sim, p2, 2, SurvivalAction::CloseChest);
+        act(&mut sim, p2, 2, SandboxAction::CloseChest);
         assert_eq!(drain_lid_msgs(&mut sim, p1), [false]);
 
         act(&mut sim, p1, 3, open_chest(CHEST_POS));
@@ -3575,12 +3563,12 @@ mod tests {
         let (mut sim, p1, _) = chest_sim_with_two_players();
         act(&mut sim, p1, 1, open_chest(CHEST_POS));
         let _ = drain_chest_msgs(&mut sim, p1);
-        act(&mut sim, p1, 2, SurvivalAction::CloseChest);
+        act(&mut sim, p1, 2, SandboxAction::CloseChest);
         act(
             &mut sim,
             p1,
             3,
-            SurvivalAction::OpenChest {
+            SandboxAction::OpenChest {
                 wx: CHEST_POS.0,
                 wy: CHEST_POS.1,
                 wz: CHEST_POS.2,
@@ -3604,7 +3592,7 @@ mod tests {
         act(&mut sim, p1, 1, open_chest(CHEST_POS));
         let items = sim.state.chests[&CHEST_POS].clone();
         let mut nonempty =
-            Sim::<SurvivalRules>::new(&MapData::default(), SurvivalConfig::test_fixture(), 7, 20);
+            Sim::<SandboxRules>::new(&MapData::default(), SandboxConfig::test_fixture(), 7, 20);
         let saved = sim.state.to_world_save(&sim.world).encode();
         nonempty.state.restore_from_bytes(&saved).expect("v6");
         assert_eq!(nonempty.state.chests[&CHEST_POS], items);
@@ -3616,7 +3604,7 @@ mod tests {
 
         let bytes = sim.state.to_world_save(&sim.world).encode();
         let mut restored =
-            Sim::<SurvivalRules>::new(&MapData::default(), SurvivalConfig::test_fixture(), 7, 20);
+            Sim::<SandboxRules>::new(&MapData::default(), SandboxConfig::test_fixture(), 7, 20);
         restored.state.restore_from_bytes(&bytes).expect("v6");
         assert!(restored.state.chests[&CHEST_POS].is_empty());
         let p = PlayerId(1);
@@ -3650,27 +3638,27 @@ mod tests {
         wrong_map_save.map_hash ^= 1;
         let wrong_map_bytes = wrong_map_save.encode();
         let mut sim_map_err =
-            Sim::<SurvivalRules>::new(&MapData::default(), SurvivalConfig::test_fixture(), 7, 20);
+            Sim::<SandboxRules>::new(&MapData::default(), SandboxConfig::test_fixture(), 7, 20);
         assert!(matches!(
             sim_map_err.state.restore_from_bytes(&wrong_map_bytes),
             Err(ChunkError::MapHashMismatch { .. })
         ));
 
         // Wrong world_seed -> hard error.
-        let mut alt_cfg = SurvivalConfig::test_fixture();
+        let mut alt_cfg = SandboxConfig::test_fixture();
         alt_cfg.world_seed ^= 1;
-        let mut sim_seed_err = Sim::<SurvivalRules>::new(&MapData::default(), alt_cfg, 7, 20);
+        let mut sim_seed_err = Sim::<SandboxRules>::new(&MapData::default(), alt_cfg, 7, 20);
         assert!(matches!(
             sim_seed_err.state.restore_from_bytes(&bytes),
             Err(ChunkError::WorldSeedMismatch { .. })
         ));
 
         // Missing map -> hard error on restore.
-        let no_map_cfg = SurvivalConfig {
+        let no_map_cfg = SandboxConfig {
             map: None,
-            ..SurvivalConfig::test_fixture()
+            ..SandboxConfig::test_fixture()
         };
-        let mut sim_no_map = Sim::<SurvivalRules>::new(&MapData::default(), no_map_cfg, 7, 20);
+        let mut sim_no_map = Sim::<SandboxRules>::new(&MapData::default(), no_map_cfg, 7, 20);
         assert!(matches!(
             sim_no_map.state.restore_from_bytes(&bytes),
             Err(ChunkError::MissingMap)
@@ -3680,7 +3668,7 @@ mod tests {
     #[test]
     fn rock_needs_selected_owned_pickaxe_and_starter_can_craft_one() {
         let mut sim =
-            Sim::<SurvivalRules>::new(&MapData::default(), SurvivalConfig::test_fixture(), 33, 20);
+            Sim::<SandboxRules>::new(&MapData::default(), SandboxConfig::test_fixture(), 33, 20);
         let p1 = PlayerId(1);
         sim.join(p1, &JoinData::default());
         let sy = sim.state.chunks.surface_y(0, 1) as i32;
@@ -3700,8 +3688,8 @@ mod tests {
         );
 
         // Starter bag crafts a pickaxe (recipe 11) and a workbench, then breaks rock.
-        act(&mut sim, p1, 900, SurvivalAction::Craft { recipe_id: 11 });
-        act(&mut sim, p1, 901, SurvivalAction::Craft { recipe_id: 1 });
+        act(&mut sim, p1, 900, SandboxAction::Craft { recipe_id: 11 });
+        act(&mut sim, p1, 901, SandboxAction::Craft { recipe_id: 1 });
         let bag = &sim.state.players[&p1].inventory;
         assert_eq!(bag.get(&ITEM_PICKAXE), Some(&1));
         assert_eq!(bag.get(&BlockId::WORKBENCH.0), Some(&1));
@@ -3715,7 +3703,7 @@ mod tests {
     #[test]
     fn bedrock_is_unbreakable_and_deep_caves_and_tunnels_work_in_3d() {
         let seed = 42;
-        let map = SurvivalMap::test_fixture();
+        let map = SandboxMap::test_fixture();
         let mut world = ChunkWorld::empty_with_map(seed, map.clone());
         world.ensure_radius(ChunkCoord { cx: -3, cz: -3 }, 2);
 
@@ -3769,12 +3757,8 @@ mod tests {
         );
 
         // Bedrock at y=0 cannot be broken even with an owned pickaxe right above it.
-        let mut sim = Sim::<SurvivalRules>::new(
-            &MapData::default(),
-            SurvivalConfig::test_fixture(),
-            seed,
-            20,
-        );
+        let mut sim =
+            Sim::<SandboxRules>::new(&MapData::default(), SandboxConfig::test_fixture(), seed, 20);
         let p1 = PlayerId(1);
         sim.join(p1, &JoinData::default());
         sim.state
@@ -3813,20 +3797,20 @@ mod tests {
     /// Holds LMB on `pos` with a fresh `action_seq` every tick starting at `seq`; stops once the
     /// block is gone and returns every emitted event.
     fn hold_break(
-        sim: &mut Sim<SurvivalRules>,
+        sim: &mut Sim<SandboxRules>,
         p: PlayerId,
         pos: (i32, i32, i32),
         tool: u8,
         hold: u16,
         mut seq: u16,
-    ) -> Vec<SurvivalEvent> {
+    ) -> Vec<SandboxEvent> {
         let mut events = Vec::new();
         for _ in 0..400 {
             events.extend(sim.tick(BTreeMap::from([(
                 p,
-                SurvivalInput {
+                SandboxInput {
                     action_seq: seq,
-                    action: SurvivalAction::BreakBlock {
+                    action: SandboxAction::BreakBlock {
                         wx: pos.0,
                         wy: pos.1,
                         wz: pos.2,
@@ -3845,7 +3829,7 @@ mod tests {
     }
 
     fn swing(
-        sim: &mut Sim<SurvivalRules>,
+        sim: &mut Sim<SandboxRules>,
         p: PlayerId,
         pos: (i32, i32, i32),
         tool: u8,
@@ -3854,9 +3838,9 @@ mod tests {
     ) {
         sim.tick(BTreeMap::from([(
             p,
-            SurvivalInput {
+            SandboxInput {
                 action_seq: seq,
-                action: SurvivalAction::BreakBlock {
+                action: SandboxAction::BreakBlock {
                     wx: pos.0,
                     wy: pos.1,
                     wz: pos.2,
@@ -3871,7 +3855,7 @@ mod tests {
     #[test]
     fn break_needs_hold_and_matching_tool_is_faster() {
         let mut sim =
-            Sim::<SurvivalRules>::new(&MapData::default(), SurvivalConfig::test_fixture(), 31, 20);
+            Sim::<SandboxRules>::new(&MapData::default(), SandboxConfig::test_fixture(), 31, 20);
         let p1 = PlayerId(1);
         sim.join(p1, &JoinData::default());
         let sy = sim.state.chunks.surface_y(0, 1) as i32;
@@ -3950,8 +3934,8 @@ mod tests {
 
     #[test]
     fn tool_bonus_does_not_duplicate_placed_blocks_and_dead_actions_ack() {
-        let cfg = SurvivalConfig::test_fixture();
-        let mut sim = Sim::<SurvivalRules>::new(&MapData::default(), cfg, 29, 20);
+        let cfg = SandboxConfig::test_fixture();
+        let mut sim = Sim::<SandboxRules>::new(&MapData::default(), cfg, 29, 20);
         let p1 = PlayerId(1);
         sim.join(p1, &JoinData::default());
         let _ = sim.drain_client_payloads(p1);
@@ -3967,9 +3951,9 @@ mod tests {
         let stone_before = sim.state.players[&p1].inventory[&BlockId::STONE.0];
         sim.tick(BTreeMap::from([(
             p1,
-            SurvivalInput {
+            SandboxInput {
                 action_seq: 1,
-                action: SurvivalAction::PlaceBlock {
+                action: SandboxAction::PlaceBlock {
                     wx: 0,
                     wy: sy,
                     wz: 1,
@@ -3995,9 +3979,9 @@ mod tests {
         let _ = sim.drain_client_payloads(p1);
         sim.tick(BTreeMap::from([(
             p1,
-            SurvivalInput {
+            SandboxInput {
                 action_seq: 1000,
-                action: SurvivalAction::ConsumeItem {
+                action: SandboxAction::ConsumeItem {
                     item_id: BlockId::COCONUT.0,
                 },
                 ..Default::default()
@@ -4016,9 +4000,9 @@ mod tests {
         for _ in 0..3 {
             sim.tick(BTreeMap::from([(
                 p1,
-                SurvivalInput {
+                SandboxInput {
                     action_seq: 1000,
-                    action: SurvivalAction::ConsumeItem {
+                    action: SandboxAction::ConsumeItem {
                         item_id: BlockId::COCONUT.0,
                     },
                     ..Default::default()
@@ -4035,7 +4019,7 @@ mod tests {
     #[test]
     fn nocturnal_natives_hurricanes_debris_carcass_harvest_palm_felling_and_shore_exit() {
         let mut sim =
-            Sim::<SurvivalRules>::new(&MapData::default(), SurvivalConfig::test_fixture(), 7, 20);
+            Sim::<SandboxRules>::new(&MapData::default(), SandboxConfig::test_fixture(), 7, 20);
         let p1 = PlayerId(1);
         sim.join(
             p1,
@@ -4069,7 +4053,7 @@ mod tests {
         for _ in 0..80 {
             sim.tick(BTreeMap::from([(
                 p1,
-                SurvivalInput {
+                SandboxInput {
                     move_x: -40,
                     move_z: -127,
                     ..Default::default()
@@ -4108,9 +4092,9 @@ mod tests {
             .unwrap_or(0);
         sim.tick(BTreeMap::from([(
             p1,
-            SurvivalInput {
+            SandboxInput {
                 action_seq: 1,
-                action: SurvivalAction::Attack {
+                action: SandboxAction::Attack {
                     weapon: ITEM_FLINTLOCK,
                     yaw_mrad: 0,
                     pitch_mrad: -250,
@@ -4127,9 +4111,9 @@ mod tests {
 
         sim.tick(BTreeMap::from([(
             p1,
-            SurvivalInput {
+            SandboxInput {
                 action_seq: 2,
-                action: SurvivalAction::HarvestCarcass {
+                action: SandboxAction::HarvestCarcass {
                     yaw_mrad: 0,
                     pitch_mrad: -350,
                 },
@@ -4147,7 +4131,7 @@ mod tests {
             .chunks
             .ensure_radius(ChunkCoord { cx: 0, cz: 0 }, 2);
         let mut palm_trunk: Option<(i32, i32, i32)> = None;
-        let map = SurvivalMap::test_fixture();
+        let map = SandboxMap::test_fixture();
         'search: for wz in -28..=20 {
             for wx in -28..=8 {
                 if map.is_wreck_footprint(wx, wz) {
@@ -4229,7 +4213,7 @@ mod tests {
     #[test]
     fn four_wall_shelter_planks_craft_and_chest_hatchet() {
         let mut sim =
-            Sim::<SurvivalRules>::new(&MapData::default(), SurvivalConfig::test_fixture(), 9, 20);
+            Sim::<SandboxRules>::new(&MapData::default(), SandboxConfig::test_fixture(), 9, 20);
         let p1 = PlayerId(1);
         sim.join(
             p1,
@@ -4278,9 +4262,9 @@ mod tests {
             .insert(BlockId::WOOD.0, 2);
         sim.tick(BTreeMap::from([(
             p1,
-            SurvivalInput {
+            SandboxInput {
                 action_seq: 1,
-                action: SurvivalAction::Craft { recipe_id: 2 },
+                action: SandboxAction::Craft { recipe_id: 2 },
                 ..Default::default()
             },
         )]));
@@ -4302,9 +4286,9 @@ mod tests {
             .set_block(place_pos.0, place_pos.1, place_pos.2, BlockId::AIR, false);
         sim.tick(BTreeMap::from([(
             p1,
-            SurvivalInput {
+            SandboxInput {
                 action_seq: 2,
-                action: SurvivalAction::PlaceBlock {
+                action: SandboxAction::PlaceBlock {
                     wx: place_pos.0,
                     wy: place_pos.1,
                     wz: place_pos.2,
@@ -4354,7 +4338,7 @@ mod tests {
     #[test]
     fn food_restores_health_and_does_not_waste_when_full() {
         let mut sim =
-            Sim::<SurvivalRules>::new(&MapData::default(), SurvivalConfig::test_fixture(), 11, 20);
+            Sim::<SandboxRules>::new(&MapData::default(), SandboxConfig::test_fixture(), 11, 20);
         let p1 = PlayerId(1);
         sim.join(
             p1,
@@ -4373,9 +4357,9 @@ mod tests {
         // At full vitals, consuming food must not waste inventory.
         sim.tick(BTreeMap::from([(
             p1,
-            SurvivalInput {
+            SandboxInput {
                 action_seq: 1,
-                action: SurvivalAction::ConsumeItem {
+                action: SandboxAction::ConsumeItem {
                     item_id: BlockId::COCONUT.0,
                 },
                 ..Default::default()
@@ -4390,9 +4374,9 @@ mod tests {
         sim.state.players.get_mut(&p1).expect("p1").hp = 40.0;
         sim.tick(BTreeMap::from([(
             p1,
-            SurvivalInput {
+            SandboxInput {
                 action_seq: 2,
-                action: SurvivalAction::ConsumeItem {
+                action: SandboxAction::ConsumeItem {
                     item_id: BlockId::COCONUT.0,
                 },
                 ..Default::default()
@@ -4406,9 +4390,9 @@ mod tests {
 
         sim.tick(BTreeMap::from([(
             p1,
-            SurvivalInput {
+            SandboxInput {
                 action_seq: 3,
-                action: SurvivalAction::ConsumeItem {
+                action: SandboxAction::ConsumeItem {
                     item_id: ITEM_PROVISIONS,
                 },
                 ..Default::default()
@@ -4425,7 +4409,7 @@ mod tests {
     #[test]
     fn torches_never_extinguish_across_night_and_hurricane() {
         let mut sim =
-            Sim::<SurvivalRules>::new(&MapData::default(), SurvivalConfig::test_fixture(), 13, 20);
+            Sim::<SandboxRules>::new(&MapData::default(), SandboxConfig::test_fixture(), 13, 20);
         let p1 = PlayerId(1);
         sim.join(
             p1,
@@ -4472,30 +4456,30 @@ mod tests {
 
     #[test]
     fn config_validate_fixture_and_invalid_cases() {
-        let missing_cfg = SurvivalConfig {
+        let missing_cfg = SandboxConfig {
             map: None,
-            ..SurvivalConfig::test_fixture()
+            ..SandboxConfig::test_fixture()
         };
         let missing = missing_cfg.validate().unwrap_err();
         assert!(
             missing.contains("map: missing"),
             "unexpected err: {missing}"
         );
-        assert!(SurvivalConfig::test_fixture().validate().is_ok());
+        assert!(SandboxConfig::test_fixture().validate().is_ok());
 
         // Sim with map: None must be a safe no-op (never panic).
-        let mut noop = Sim::<SurvivalRules>::new(&MapData::default(), missing_cfg, 7, 20);
+        let mut noop = Sim::<SandboxRules>::new(&MapData::default(), missing_cfg, 7, 20);
         noop.join(PlayerId(1), &JoinData { name: "x".into() });
         noop.tick(BTreeMap::new());
 
-        let cfg = SurvivalConfig {
+        let cfg = SandboxConfig {
             view_radius_chunks: 9,
-            ..SurvivalConfig::test_fixture()
+            ..SandboxConfig::test_fixture()
         };
         let err = cfg.validate().unwrap_err();
         assert!(err.contains("view_radius_chunks"), "unexpected err: {err}");
 
-        let mut cfg = SurvivalConfig::test_fixture();
+        let mut cfg = SandboxConfig::test_fixture();
         cfg.recipes[0].output_block = 250;
         let err = cfg.validate().unwrap_err();
         assert!(
@@ -4503,9 +4487,9 @@ mod tests {
             "unexpected err: {err}"
         );
 
-        let cfg = SurvivalConfig {
+        let cfg = SandboxConfig {
             max_support_distance: 0,
-            ..SurvivalConfig::test_fixture()
+            ..SandboxConfig::test_fixture()
         };
         let err = cfg.validate().unwrap_err();
         assert!(
@@ -4522,7 +4506,7 @@ mod tests {
         let path =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../maps/new-nassau.toml");
         let raw = std::fs::read_to_string(&path).expect("read maps/new-nassau.toml");
-        let map = Arc::new(SurvivalMap::from_toml(&raw).expect("parse maps/new-nassau.toml"));
+        let map = Arc::new(SandboxMap::from_toml(&raw).expect("parse maps/new-nassau.toml"));
         assert_eq!(map.name, "new-nassau");
 
         let mut h = sim::Fnv1a64::new();
@@ -4553,11 +4537,11 @@ mod tests {
         );
 
         // Player & NPC/animal spawn parity
-        let cfg = SurvivalConfig {
+        let cfg = SandboxConfig {
             map: Some(map.clone()),
-            ..SurvivalConfig::test_fixture()
+            ..SandboxConfig::test_fixture()
         };
-        let mut sim = Sim::<SurvivalRules>::new(&MapData::default(), cfg, 42, 20);
+        let mut sim = Sim::<SandboxRules>::new(&MapData::default(), cfg, 42, 20);
         let p1 = PlayerId(1);
         let p2 = PlayerId(2);
         sim.join(p1, &JoinData { name: "a".into() });
@@ -4603,11 +4587,10 @@ mod tests {
 
     #[test]
     fn settings_toml_covers_config_and_roundtrips() {
-        let settings =
-            config::settings::parse(SETTINGS_TOML).expect("parse survival settings.toml");
-        let cfg = SurvivalConfig::test_fixture();
+        let settings = config::settings::parse(SETTINGS_TOML).expect("parse sandbox settings.toml");
+        let cfg = SandboxConfig::test_fixture();
         let toml::Value::Table(serialized) =
-            toml::Value::try_from(&cfg).expect("serialize SurvivalConfig to toml::Value")
+            toml::Value::try_from(&cfg).expect("serialize SandboxConfig to toml::Value")
         else {
             panic!("expected TOML table");
         };
@@ -4643,20 +4626,19 @@ mod tests {
             ]
         );
 
-        let rendered = toml::to_string_pretty(&cfg).expect("render SurvivalConfig");
+        let rendered = toml::to_string_pretty(&cfg).expect("render SandboxConfig");
         assert!(
             rendered.contains("world_seed = \"5786932313498451969\""),
             "expected world_seed serialized as decimal string, got:\n{rendered}"
         );
-        let mut parsed: SurvivalConfig = toml::from_str(&rendered).expect("re-parse");
+        let mut parsed: SandboxConfig = toml::from_str(&rendered).expect("re-parse");
         parsed.map = cfg.map.clone();
         assert_eq!(parsed, cfg);
     }
 
     #[test]
     fn world_seed_serde_accepts_string_and_nonneg_int_and_rejects_bad() {
-        let settings =
-            config::settings::parse(SETTINGS_TOML).expect("parse survival settings.toml");
+        let settings = config::settings::parse(SETTINGS_TOML).expect("parse sandbox settings.toml");
         let base_toml = toml::to_string(&config::settings::defaults_table(&settings))
             .expect("serialize defaults table");
         let rest: String = base_toml
@@ -4665,24 +4647,20 @@ mod tests {
             .map(|l| format!("{l}\n"))
             .collect();
 
-        let from_str: SurvivalConfig =
+        let from_str: SandboxConfig =
             toml::from_str(&format!("world_seed = \"18446744073709551615\"\n{rest}"))
                 .expect("u64::MAX string");
         assert_eq!(from_str.world_seed, u64::MAX);
 
-        let from_int: SurvivalConfig =
+        let from_int: SandboxConfig =
             toml::from_str(&format!("world_seed = 42\n{rest}")).expect("non-negative TOML integer");
         assert_eq!(from_int.world_seed, 42);
 
-        assert!(toml::from_str::<SurvivalConfig>(&format!("world_seed = -1\n{rest}")).is_err());
+        assert!(toml::from_str::<SandboxConfig>(&format!("world_seed = -1\n{rest}")).is_err());
+        assert!(toml::from_str::<SandboxConfig>(&format!("world_seed = \"+42\"\n{rest}")).is_err());
+        assert!(toml::from_str::<SandboxConfig>(&format!("world_seed = \"abc\"\n{rest}")).is_err());
         assert!(
-            toml::from_str::<SurvivalConfig>(&format!("world_seed = \"+42\"\n{rest}")).is_err()
-        );
-        assert!(
-            toml::from_str::<SurvivalConfig>(&format!("world_seed = \"abc\"\n{rest}")).is_err()
-        );
-        assert!(
-            toml::from_str::<SurvivalConfig>(&format!(
+            toml::from_str::<SandboxConfig>(&format!(
                 "world_seed = \"18446744073709551616\"\n{rest}"
             ))
             .is_err()
@@ -4691,10 +4669,9 @@ mod tests {
 
     #[test]
     fn settings_toml_numeric_bounds_pass_validate() {
-        let settings =
-            config::settings::parse(SETTINGS_TOML).expect("parse survival settings.toml");
+        let settings = config::settings::parse(SETTINGS_TOML).expect("parse sandbox settings.toml");
         let base_defaults = config::settings::defaults_table(&settings);
-        let map = SurvivalMap::test_fixture();
+        let map = SandboxMap::test_fixture();
 
         for s in &settings {
             let (Some(min), Some(max)) = (s.min, s.max) else {
@@ -4713,7 +4690,7 @@ mod tests {
                     panic!("{} {bound_name}={bound_val} failed check: {e}", s.path)
                 });
                 assert!(checked.unknown.is_empty());
-                let mut cfg: SurvivalConfig = toml::Value::Table(checked.table)
+                let mut cfg: SandboxConfig = toml::Value::Table(checked.table)
                     .try_into()
                     .unwrap_or_else(|e| {
                         panic!("deserialize {} at {bound_name}={bound_val}: {e}", s.path)
@@ -4729,7 +4706,7 @@ mod tests {
     #[test]
     fn cave_config_scales_size_density_and_preserves_existing_world_saves() {
         let seed = 42;
-        let map = SurvivalMap::test_fixture();
+        let map = SandboxMap::test_fixture();
         let count_cave_air = |caves: chunks::CaveConfig| -> usize {
             let mut total = 0usize;
             for cz in -4..=-1 {
@@ -4777,18 +4754,24 @@ mod tests {
 
         // WorldSave written under legacy cave settings must load cleanly under new defaults
         // and preserve player-modified dirty chunks verbatim.
-        let mut legacy_cfg = SurvivalConfig::test_fixture();
+        let mut legacy_cfg = SandboxConfig::test_fixture();
         legacy_cfg.cave_size_pct = 100;
         legacy_cfg.cave_density_pct = 100;
-        let mut old_sim = Sim::<SurvivalRules>::new(&MapData::default(), legacy_cfg, seed, 20);
-        old_sim.state.chunks.ensure_chunk(ChunkCoord { cx: 0, cz: 0 });
-        old_sim.state.chunks.set_block(2, 5, 2, BlockId::PLANKS, true);
+        let mut old_sim = Sim::<SandboxRules>::new(&MapData::default(), legacy_cfg, seed, 20);
+        old_sim
+            .state
+            .chunks
+            .ensure_chunk(ChunkCoord { cx: 0, cz: 0 });
+        old_sim
+            .state
+            .chunks
+            .set_block(2, 5, 2, BlockId::PLANKS, true);
         let save_bytes = old_sim.state.to_world_save(&old_sim.world).encode();
 
-        let new_cfg = SurvivalConfig::test_fixture();
+        let new_cfg = SandboxConfig::test_fixture();
         assert_eq!(new_cfg.cave_size_pct, 50);
         assert_eq!(new_cfg.cave_density_pct, 25);
-        let mut new_sim = Sim::<SurvivalRules>::new(&MapData::default(), new_cfg, seed, 20);
+        let mut new_sim = Sim::<SandboxRules>::new(&MapData::default(), new_cfg, seed, 20);
         new_sim
             .state
             .restore_from_bytes(&save_bytes)

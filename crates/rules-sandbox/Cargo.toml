@@ -1,5 +1,5 @@
 [package]
-name = "rules-survival"
+name = "rules-sandbox"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

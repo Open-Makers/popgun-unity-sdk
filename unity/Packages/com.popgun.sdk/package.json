@@ -2,7 +2,7 @@
   "name": "com.popgun.sdk",
   "version": "0.1.0",
   "displayName": "PopGun Multiplayer SDK",
-  "description": "Native Rust multiplayer client SDK for PopGun game server engines (Space, FPS, MOBA, Survival).",
+  "description": "Native Rust multiplayer client SDK for PopGun game server engines (Space, FPS, MOBA, Sandbox).",
   "unity": "6000.0",
   "documentationUrl": "https://github.com/Open-Makers/popgun-unity-sdk/blob/main/unity/Packages/com.popgun.sdk/Documentation~/getting-started.md",
   "license": "MIT",

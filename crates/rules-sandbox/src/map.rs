@@ -1,4 +1,4 @@
-//! Survival island generator preset loaded from a `.toml` map file.
+//! Sandbox island generator preset loaded from a `.toml` map file.
 //!
 //! Only island-specific layout data lives in the preset (island center, radial
 //! biome thresholds, spawn beach cove, freshwater stream, shipwreck, flotsam
@@ -15,7 +15,7 @@ use crate::chunks::{CHUNK_HEIGHT, SEA_LEVEL};
 /// Deterministic terrain/entity generator algorithm version.
 ///
 /// Bump whenever the generation algorithm output changes for the same preset so
-/// `SurvivalMap::content_hash()` invalidates incompatible `WorldSave` files.
+/// `SandboxMap::content_hash()` invalidates incompatible `WorldSave` files.
 pub const GENERATOR_VERSION: u32 = 1;
 
 /// Radial island shape and biome band thresholds.
@@ -124,7 +124,7 @@ struct StreamSegment {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawSurvivalMap {
+struct RawSandboxMap {
     name: String,
     island: IslandShape,
     spawn_cove: SpawnCove,
@@ -135,9 +135,9 @@ struct RawSurvivalMap {
     npcs: Vec<NpcSpawnSpec>,
 }
 
-/// Validated survival island generator preset with precomputed lookup geometry.
+/// Validated sandbox island generator preset with precomputed lookup geometry.
 #[derive(Debug, Clone, PartialEq)]
-pub struct SurvivalMap {
+pub struct SandboxMap {
     pub name: String,
     pub island: IslandShape,
     pub spawn_cove: SpawnCove,
@@ -151,18 +151,18 @@ pub struct SurvivalMap {
     content_hash_cached: u64,
 }
 
-impl SurvivalMap {
-    /// Parse a survival island preset from TOML, validate it, and precompute
+impl SandboxMap {
+    /// Parse a sandbox island preset from TOML, validate it, and precompute
     /// hot-path lookup tables and the canonical content hash.
     pub fn from_toml(src: &str) -> Result<Self, String> {
-        let raw: RawSurvivalMap =
-            toml::from_str(src).map_err(|e| format!("survival map TOML parse error: {e}"))?;
+        let raw: RawSandboxMap =
+            toml::from_str(src).map_err(|e| format!("sandbox map TOML parse error: {e}"))?;
         let map = Self::from_raw(raw);
         map.validate()?;
         Ok(map)
     }
 
-    fn from_raw(raw: RawSurvivalMap) -> Self {
+    fn from_raw(raw: RawSandboxMap) -> Self {
         let mut stream_segments = Vec::with_capacity(raw.stream.waypoints.len().saturating_sub(1));
         for seg in raw.stream.waypoints.windows(2) {
             let ax = i64::from(seg[0][0]);
@@ -600,7 +600,7 @@ impl SurvivalMap {
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn test_fixture() -> std::sync::Arc<Self> {
-        static FIXTURE: std::sync::OnceLock<std::sync::Arc<SurvivalMap>> =
+        static FIXTURE: std::sync::OnceLock<std::sync::Arc<SandboxMap>> =
             std::sync::OnceLock::new();
         std::sync::Arc::clone(FIXTURE.get_or_init(|| {
             std::sync::Arc::new(
@@ -617,14 +617,14 @@ mod tests {
 
     #[test]
     fn new_nassau_fixture_parses_and_hash_is_stable() {
-        let map = SurvivalMap::test_fixture();
+        let map = SandboxMap::test_fixture();
         assert_eq!(map.name, "new-nassau");
         assert_eq!(map.island.center, [-46, -46]);
         assert_eq!(map.npcs.len(), 17);
         assert!(map.wreck.is_some());
         assert_ne!(map.content_hash(), 0);
         // Re-parsing produces identical hash.
-        let again = SurvivalMap::from_toml(include_str!("../../../maps/new-nassau.toml")).unwrap();
+        let again = SandboxMap::from_toml(include_str!("../../../maps/new-nassau.toml")).unwrap();
         assert_eq!(map.content_hash(), again.content_hash());
     }
 
@@ -633,14 +633,14 @@ mod tests {
         let src = include_str!("../../../maps/new-nassau.toml");
         let bad_radii = src.replace("jungle_radius = 48", "jungle_radius = 20");
         assert!(
-            SurvivalMap::from_toml(&bad_radii)
+            SandboxMap::from_toml(&bad_radii)
                 .unwrap_err()
                 .contains("radii")
         );
 
         let dup_slot = src.replace("slot = 1\nkind = 1", "slot = 0\nkind = 1");
         assert!(
-            SurvivalMap::from_toml(&dup_slot)
+            SandboxMap::from_toml(&dup_slot)
                 .unwrap_err()
                 .contains("duplicate slot")
         );

@@ -1,4 +1,4 @@
-# Survival island generator preset — New Nassau (Caribbean island).
+# Sandbox island generator preset — New Nassau (Caribbean island).
 # Referenced by `map = "maps/new-nassau.toml"` in server config or `--map maps/new-nassau.toml`.
 # Engine constants (CHUNK_SIZE, CHUNK_HEIGHT, SEA_LEVEL, item/entity IDs, day/weather timing)
 # and per-instance settings (`world_seed`, `world_radius_chunks`) stay outside this preset.

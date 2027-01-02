@@ -15,14 +15,14 @@ Connect to the hosted server shown in your PopGun Server Panel (`<YOUR_SERVER_HO
 ## What Is in This Repository
 
 - `crates/sdk-ffi/`, `crates/sdk-unity/` — Rust C ABI (`popgun_unity`) native plugin bindings.
-- `crates/{config,protocol,net,sim,spatial}/` & `crates/rules-{space,fps,moba,survival,test}/` — deterministic simulation kernel, wire protocol, UDP transport, and genre rulesets.
+- `crates/{config,protocol,net,sim,spatial}/` & `crates/rules-{space,fps,moba,sandbox,test}/` — deterministic simulation kernel, wire protocol, UDP transport, and genre rulesets.
 - `unity/Packages/com.popgun.sdk/` — Unity UPM package (`NativeBindings.cs`, `PopgunClient.cs`, `PopgunCoords.cs`, tests).
 - `scripts/build-unity-sdk.sh` — native library build and deterministic `.meta` generator.
 
 ## Prebuilt SDK Installation
 
 ### Unity Package (UPM)
-Download `popgun-unity-sdk-v*.zip` from the [latest release](https://github.com/Open-Makers/popgun-unity-sdk/releases/latest) (`v0.28.4`), extract `com.popgun.sdk` into `Packages/`, and add `"com.popgun.sdk": "file:com.popgun.sdk"` to `Packages/manifest.json`.
+Download `popgun-unity-sdk-v*.zip` from the [latest release](https://github.com/Open-Makers/popgun-unity-sdk/releases/latest) (`v0.28.5`), extract `com.popgun.sdk` into `Packages/`, and add `"com.popgun.sdk": "file:com.popgun.sdk"` to `Packages/manifest.json`.
 
 ### Homebrew Tap (Standalone Space Arena on macOS)
 ```bash

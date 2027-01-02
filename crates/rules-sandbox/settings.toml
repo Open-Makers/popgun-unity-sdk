@@ -1,5 +1,5 @@
-# Survival (`rules-survival`) gameplay settings and panel metadata.
-# Every scalar field of `SurvivalConfig` has exactly one `[[setting]]` entry.
+# Sandbox (`rules-sandbox`) gameplay settings and panel metadata.
+# Every scalar field of `SandboxConfig` has exactly one `[[setting]]` entry.
 
 [[setting]]
 path = "world_seed"

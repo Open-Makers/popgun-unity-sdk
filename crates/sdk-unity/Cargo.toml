@@ -16,9 +16,9 @@ workspace = true
 sdk-ffi = { path = "../sdk-ffi", default-features = false }
 
 [features]
-default = ["genre-space", "genre-fps", "genre-moba", "genre-survival", "genre-test"]
+default = ["genre-space", "genre-fps", "genre-moba", "genre-sandbox", "genre-test"]
 genre-space = ["sdk-ffi/genre-space"]
 genre-fps = ["sdk-ffi/genre-fps"]
 genre-moba = ["sdk-ffi/genre-moba"]
-genre-survival = ["sdk-ffi/genre-survival"]
+genre-sandbox = ["sdk-ffi/genre-sandbox"]
 genre-test = ["sdk-ffi/genre-test"]

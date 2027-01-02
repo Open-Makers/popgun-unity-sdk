@@ -3,7 +3,7 @@ use crate::abi::PopgunMobaHud;
     feature = "genre-space",
     feature = "genre-fps",
     feature = "genre-moba",
-    feature = "genre-survival",
+    feature = "genre-sandbox",
     feature = "genre-test"
 ))]
 use protocol::INPUT_REDUNDANCY;
@@ -12,7 +12,7 @@ use protocol::Tick;
     feature = "genre-space",
     feature = "genre-fps",
     feature = "genre-moba",
-    feature = "genre-survival",
+    feature = "genre-sandbox",
     feature = "genre-test"
 ))]
 use sim::FieldReader;
@@ -115,7 +115,7 @@ pub trait GenreCodec: Send + Sync {
     feature = "genre-space",
     feature = "genre-fps",
     feature = "genre-moba",
-    feature = "genre-survival",
+    feature = "genre-sandbox",
     feature = "genre-test"
 ))]
 fn push_capped<T>(buf: &mut Vec<T>, item: T) {
@@ -850,15 +850,15 @@ mod moba {
     }
 }
 
-#[cfg(feature = "genre-survival")]
-mod survival_genre {
+#[cfg(feature = "genre-sandbox")]
+mod sandbox_genre {
     use super::*;
-    use rules_survival::{BTN_JUMP as SURVIVAL_BTN_JUMP, SurvivalAction, SurvivalInput};
+    use rules_sandbox::{BTN_JUMP as SANDBOX_BTN_JUMP, SandboxAction, SandboxInput};
 
-    pub struct SurvivalCodec;
-    struct SurvivalBuf(Vec<SurvivalInput>);
+    pub struct SandboxCodec;
+    struct SandboxBuf(Vec<SandboxInput>);
 
-    impl InputBuffer for SurvivalBuf {
+    impl InputBuffer for SandboxBuf {
         fn push_basic(
             &mut self,
             tick: Tick,
@@ -868,16 +868,16 @@ mod survival_genre {
         ) -> Vec<u8> {
             push_capped(
                 &mut self.0,
-                SurvivalInput {
+                SandboxInput {
                     move_x: input.move_x,
                     move_z: -input.move_y,
                     buttons: if (input.buttons & BTN_FIRE) != 0 {
-                        SURVIVAL_BTN_JUMP
+                        SANDBOX_BTN_JUMP
                     } else {
                         0
                     },
                     action_seq: 0,
-                    action: SurvivalAction::None,
+                    action: SandboxAction::None,
                 },
             );
             protocol::encode(&protocol::Input {
@@ -888,17 +888,17 @@ mod survival_genre {
         }
     }
 
-    impl GenreCodec for SurvivalCodec {
+    impl GenreCodec for SandboxCodec {
         fn name(&self) -> &'static str {
-            "survival"
+            "sandbox"
         }
 
         fn rules_version(&self) -> u16 {
-            rules_survival::RULES_VERSION
+            rules_sandbox::RULES_VERSION
         }
 
         fn decode_entity(&self, id: u64, data: &[u8]) -> Option<DecodedEntity> {
-            let f = rules_survival::read_entity(&mut FieldReader::new(data))?;
+            let f = rules_sandbox::read_entity(&mut FieldReader::new(data))?;
             Some(DecodedEntity {
                 id,
                 x: f.x,
@@ -919,7 +919,7 @@ mod survival_genre {
         }
 
         fn make_input_buffer(&self) -> Box<dyn InputBuffer> {
-            Box::new(SurvivalBuf(Vec::new()))
+            Box::new(SandboxBuf(Vec::new()))
         }
     }
 }
@@ -1002,15 +1002,18 @@ pub fn compiled_genres() -> &'static [&'static dyn GenreCodec] {
         &fps::FpsCodec,
         #[cfg(feature = "genre-moba")]
         &moba::MobaCodec,
-        #[cfg(feature = "genre-survival")]
-        &survival_genre::SurvivalCodec,
+        #[cfg(feature = "genre-sandbox")]
+        &sandbox_genre::SandboxCodec,
         #[cfg(feature = "genre-test")]
         &test_genre::TestCodec,
     ]
 }
 
 pub fn lookup_genre(name: &str) -> Result<&'static dyn GenreCodec, String> {
-    let trimmed = name.trim();
+    let trimmed = match name.trim() {
+        "survival" => "sandbox",
+        other => other,
+    };
     for codec in compiled_genres() {
         if codec.name() == trimmed {
             return Ok(*codec);
@@ -1021,4 +1024,15 @@ pub fn lookup_genre(name: &str) -> Result<&'static dyn GenreCodec, String> {
         "rules '{trimmed}' is not compiled into this sdk-ffi build (compiled genres: [{}])",
         available.join(", ")
     ))
+}
+
+#[cfg(all(test, feature = "genre-sandbox"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lookup_genre_accepts_sandbox_and_legacy_survival_alias() {
+        assert_eq!(lookup_genre("sandbox").unwrap().name(), "sandbox");
+        assert_eq!(lookup_genre("survival").unwrap().name(), "sandbox");
+    }
 }

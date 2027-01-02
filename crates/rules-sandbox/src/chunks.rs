@@ -9,7 +9,7 @@ use std::sync::Arc;
 use bitcode::{Decode, Encode};
 use thiserror::Error;
 
-use crate::map::SurvivalMap;
+use crate::map::SandboxMap;
 
 pub const CHUNK_SIZE: usize = 16;
 pub const CHUNK_HEIGHT: usize = 128;
@@ -129,7 +129,7 @@ pub enum ChunkError {
         "world save world_seed mismatch: save has {saved}, configured world_seed is {expected}"
     )]
     WorldSeedMismatch { saved: u64, expected: u64 },
-    #[error("cannot restore world save without an active survival map")]
+    #[error("cannot restore world save without an active sandbox map")]
     MissingMap,
     #[error("storage io error: {0}")]
     Io(String),
@@ -229,14 +229,14 @@ pub struct Chunk {
 }
 
 impl Chunk {
-    pub fn generate(coord: ChunkCoord, seed: u64, map: &SurvivalMap) -> Self {
+    pub fn generate(coord: ChunkCoord, seed: u64, map: &SandboxMap) -> Self {
         Self::generate_with_caves(coord, seed, map, CaveConfig::LEGACY)
     }
 
     pub fn generate_with_caves(
         coord: ChunkCoord,
         seed: u64,
-        map: &SurvivalMap,
+        map: &SandboxMap,
         caves: CaveConfig,
     ) -> Self {
         let mut blocks = vec![BlockId::AIR.0; CHUNK_VOLUME];
@@ -535,7 +535,7 @@ pub struct ChunkWorld {
     pub world_seed: u64,
     pub radius_chunks: i32,
     pub caves: CaveConfig,
-    map: Option<Arc<SurvivalMap>>,
+    map: Option<Arc<SandboxMap>>,
     chunks: BTreeMap<ChunkCoord, Chunk>,
 }
 
@@ -561,7 +561,7 @@ impl ChunkWorld {
     }
 
     /// Creates an empty chunk grid whose chunks are generated lazily via `ensure_chunk`.
-    pub fn empty_with_map(world_seed: u64, map: Arc<SurvivalMap>) -> Self {
+    pub fn empty_with_map(world_seed: u64, map: Arc<SandboxMap>) -> Self {
         Self {
             world_seed,
             radius_chunks: 0,
@@ -571,7 +571,7 @@ impl ChunkWorld {
         }
     }
 
-    pub fn new(world_seed: u64, radius_chunks: i32, map: Arc<SurvivalMap>) -> Self {
+    pub fn new(world_seed: u64, radius_chunks: i32, map: Arc<SandboxMap>) -> Self {
         let r = radius_chunks.clamp(0, 8);
         let caves = CaveConfig::default();
         let mut chunks = BTreeMap::new();
@@ -600,7 +600,7 @@ impl ChunkWorld {
         self
     }
 
-    pub fn map(&self) -> Option<&SurvivalMap> {
+    pub fn map(&self) -> Option<&SandboxMap> {
         self.map.as_deref()
     }
 
@@ -1001,19 +1001,19 @@ impl ChunkWorld {
 }
 
 /// Deterministic surface height `(y)` at `(wx, wz)` without loading or allocating chunks.
-pub fn island_surface_y(wx: i32, wz: i32, seed: u64, map: &SurvivalMap) -> f32 {
+pub fn island_surface_y(wx: i32, wz: i32, seed: u64, map: &SandboxMap) -> f32 {
     let (h, _) = island_column_info(wx, wz, seed, map);
     (h.max(SEA_LEVEL) + 1) as f32
 }
 
 /// Deterministic solid seafloor/terrain height `(y)` at `(wx, wz)` without clamping to `SEA_LEVEL`.
-pub fn island_ground_y(wx: i32, wz: i32, seed: u64, map: &SurvivalMap) -> f32 {
+pub fn island_ground_y(wx: i32, wz: i32, seed: u64, map: &SandboxMap) -> f32 {
     let (h, _) = island_column_info(wx, wz, seed, map);
     (h + 1) as f32
 }
 
 /// Pure integer island height + biome classifier driven by `map` preset thresholds.
-pub fn island_column_info(wx: i32, wz: i32, seed: u64, map: &SurvivalMap) -> (u8, IslandBiome) {
+pub fn island_column_info(wx: i32, wz: i32, seed: u64, map: &SandboxMap) -> (u8, IslandBiome) {
     let c = &map.spawn_cove;
     if map.is_spawn_beach_cove(wx, wz) {
         return (SEA_LEVEL + 1, IslandBiome::Beach);
@@ -1132,7 +1132,7 @@ pub fn island_column_info(wx: i32, wz: i32, seed: u64, map: &SurvivalMap) -> (u8
 
 /// Grounded 18th-century brigantine shipwreck positioned from `map.wreck` with walkable
 /// gangplank, broken masts, tattered sail, deck cannons, and salvage chests.
-pub fn shipwreck_block_at(wx: i32, wy: i32, wz: i32, map: &SurvivalMap) -> Option<BlockId> {
+pub fn shipwreck_block_at(wx: i32, wy: i32, wz: i32, map: &SandboxMap) -> Option<BlockId> {
     let w = map.wreck.as_ref()?;
     let rx = wx - w.origin[0];
     let ry = wy - w.origin[1];
@@ -1222,7 +1222,7 @@ pub fn shipwreck_block_at(wx: i32, wy: i32, wz: i32, map: &SurvivalMap) -> Optio
 
 /// Seamless world-coordinate coconut palms (`COCONUT` clusters under drooping fronds) and
 /// interior jungle canopy trees evaluated across the `3x3` neighborhood of `8x8` tree cells.
-fn tree_block_at(wx: i32, wy: i32, wz: i32, seed: u64, map: &SurvivalMap) -> Option<BlockId> {
+fn tree_block_at(wx: i32, wy: i32, wz: i32, seed: u64, map: &SandboxMap) -> Option<BlockId> {
     let cell_x = wx.div_euclid(8);
     let cell_z = wz.div_euclid(8);
     for gz in (cell_z - 1)..=(cell_z + 1) {
@@ -1313,7 +1313,7 @@ fn is_cave_air(
     min_neighbor_h: u8,
     biome: IslandBiome,
     seed: u64,
-    map: &SurvivalMap,
+    map: &SandboxMap,
     caves: CaveConfig,
 ) -> bool {
     if caves.density_pct == 0 || caves.size_pct == 0 {

@@ -499,6 +499,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rules-sandbox"
+version = "0.1.0"
+dependencies = [
+ "bitcode",
+ "config",
+ "glam 0.30.10",
+ "serde",
+ "sim",
+ "thiserror",
+ "toml",
+]
+
+[[package]]
 name = "rules-space"
 version = "0.1.0"
 dependencies = [
@@ -510,19 +523,6 @@ dependencies = [
  "serde",
  "sim",
  "spatial",
- "toml",
-]
-
-[[package]]
-name = "rules-survival"
-version = "0.1.0"
-dependencies = [
- "bitcode",
- "config",
- "glam 0.30.10",
- "serde",
- "sim",
- "thiserror",
  "toml",
 ]
 
@@ -544,8 +544,8 @@ dependencies = [
  "protocol",
  "rules-fps",
  "rules-moba",
+ "rules-sandbox",
  "rules-space",
- "rules-survival",
  "rules-test",
  "sim",
  "toml",

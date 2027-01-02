@@ -488,7 +488,7 @@ impl Session {
             .map_err(|e| e.to_string())?;
         Ok(Self {
             net: Transport::Udp(Box::new(net)),
-            rules_name: resolved.to_owned(),
+            rules_name: codec.name().to_owned(),
             player_name: player_name.trim().to_owned(),
             codec,
             hello_sent: false,
@@ -521,7 +521,7 @@ impl Session {
         let codec = lookup_genre(resolved)?;
         Ok(Self {
             net: Transport::Pump(PacketPump::new()),
-            rules_name: resolved.to_owned(),
+            rules_name: codec.name().to_owned(),
             player_name: player_name.trim().to_owned(),
             codec,
             hello_sent: false,
@@ -936,5 +936,33 @@ mod tests {
             "rejected session must skip grace wait, took {elapsed:?}"
         );
         assert!(session.net.is_disconnected());
+    }
+
+    #[cfg(feature = "genre-sandbox")]
+    #[test]
+    fn legacy_survival_alias_canonicalizes_hello_rules_name() {
+        let mut session = Session::connect_pump("survival", "").expect("connect_pump");
+        assert_eq!(session.rules_name, "sandbox");
+        session.send_hello();
+        let mut ch = 0_u8;
+        let mut buf = [0_u8; 256];
+        let len = session
+            .net
+            .pump_mut()
+            .expect("pump")
+            .pop_tx(&mut ch, &mut buf);
+        assert!(len > 0, "expected outgoing Hello packet");
+        let Control::Hello(hello) =
+            protocol::decode::<Control>(&buf[..len as usize]).expect("decode hello")
+        else {
+            panic!("expected Control::Hello");
+        };
+        assert_eq!(hello.rules_name, "sandbox");
+        let server_hello = Hello {
+            core_version: CORE_VERSION,
+            rules_name: "sandbox".to_owned(),
+            rules_version: rules_sandbox::RULES_VERSION,
+        };
+        assert!(hello.check(&server_hello).is_ok());
     }
 }
